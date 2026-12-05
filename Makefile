@@ -2,7 +2,7 @@ include .env
 export
 
 docker-up:
-	sudo docker compose --env-file .env -f deployments/docker-compose.yml up -d
+	sudo docker compose --env-file .env -f deployments/development_docker-compose.yml up -d
 
 docker-check:
 	sudo docker exec -it ${DB_NAME}-postgres psql -U ${DB_USER} -d ${DB_NAME}
@@ -11,10 +11,10 @@ docker-stop:
 	sudo docker stop ${DB_NAME}-postgres
 
 docker-down:
-	sudo docker compose --env-file .env -f deployments/docker-compose.yml down -v
+	sudo docker compose --env-file .env -f deployments/development_docker-compose.yml down -v
 
 docker-logs:
-	sudo docker compose --env-file .env -f deployments/docker-compose.yml logs -f
+	sudo docker compose --env-file .env -f deployments/development_docker-compose.yml logs -f
 
 proto-%:
 	protoc \

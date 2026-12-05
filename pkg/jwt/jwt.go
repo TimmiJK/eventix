@@ -9,59 +9,21 @@ import (
 	"github.com/google/uuid"
 )
 
-type JwtToken struct {
-	Secret []byte
-}
-
-func NewJwtToken(secret string) (*JwtToken, error) {
-	return &JwtToken{Secret: []byte(secret)}, nil
-}
-
 type AccessClaims struct {
-	UserID   string
-	Email    string
-	Role     string
-	TokenUse string
+	UserID    string `json:"user_id"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	TokenUse  string `json:"token_use,omitempty"`
+	SessionID string `json:"sid,omitempty"`
 	jwt.RegisteredClaims
 }
 
 type RefreshClaims struct {
-	UserID   string
-	TokenID  string
-	TokenUse string
+	UserID    string `json:"user_id"`
+	TokenID   string `json:"token_id"`
+	TokenUse  string `json:"token_use,omitempty"`
+	SessionID string `json:"sid,omitempty"`
 	jwt.RegisteredClaims
-}
-
-func CreateAccessToken(userID uuid.UUID, email string, role string, secret string, tokenExpTime time.Duration) (string, error) {
-	claims := &AccessClaims{
-		UserID:   userID.String(),
-		Email:    email,
-		Role:     role,
-		TokenUse: "access",
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(tokenExpTime)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			Issuer:    "eventix",
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(secret))
-}
-
-func CreateRefreshToken(userID uuid.UUID, tokenID string, secret string, tokenExpTime time.Duration) (string, error) {
-	claims := &RefreshClaims{
-		UserID:   userID.String(),
-		TokenID:  tokenID,
-		TokenUse: "refresh",
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(tokenExpTime)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			Issuer:    "eventix",
-		},
-	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(secret))
 }
 
 func parseToken(raw, secret string, claims jwt.Claims) error {
@@ -109,9 +71,50 @@ func ValidateRefreshToken(refreshToken string, secret string) (*RefreshClaims, e
 	}
 
 	id, err := uuid.Parse(claims.UserID)
-	if err != nil || id == uuid.Nil || claims.TokenUse != "refresh" || strings.TrimSpace(claims.TokenID) == "" {
+	if err != nil || id == uuid.Nil || claims.TokenUse != "refresh" || !(strings.TrimSpace(claims.ID) != "" || strings.TrimSpace(claims.TokenID) != "") {
 		return nil, jwt.ErrTokenInvalidClaims
 	}
 
 	return claims, nil
+}
+
+func CreateSessionTokenPair(userID, sid, refreshID uuid.UUID, email, role, secret string, issuedAt, accessExpiresAt, refreshExpiresAt time.Time) (accessToken, refreshToken string, err error) {
+	access := &AccessClaims{
+		UserID:    userID.String(),
+		Email:     email,
+		Role:      role,
+		TokenUse:  "access",
+		SessionID: sid.String(),
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "eventix",
+			Subject:   userID.String(),
+			IssuedAt:  jwt.NewNumericDate(issuedAt),
+			ExpiresAt: jwt.NewNumericDate(accessExpiresAt),
+		},
+	}
+
+	refresh := &RefreshClaims{
+		UserID:    userID.String(),
+		TokenUse:  "refresh",
+		SessionID: sid.String(),
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "eventix",
+			Subject:   userID.String(),
+			ID:        refreshID.String(),
+			IssuedAt:  jwt.NewNumericDate(issuedAt),
+			ExpiresAt: jwt.NewNumericDate(refreshExpiresAt),
+		},
+	}
+
+	accessToken, err = jwt.NewWithClaims(jwt.SigningMethodHS256, access).SignedString([]byte(secret))
+	if err != nil {
+		return "", "", fmt.Errorf("sign access token: %w", err)
+	}
+
+	refreshToken, err = jwt.NewWithClaims(jwt.SigningMethodHS256, refresh).SignedString([]byte(secret))
+	if err != nil {
+		return "", "", fmt.Errorf("sign refresh token: %w", err)
+	}
+
+	return accessToken, refreshToken, nil
 }

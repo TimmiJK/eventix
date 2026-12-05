@@ -4,7 +4,7 @@ use (
 	.
 	./gateway
 	./services/auth
-	//./services/booking
+	./services/booking
 	./services/catalog
-	//./services/notification
+//./services/notification
 )
