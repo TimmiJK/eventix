@@ -29,13 +29,15 @@ type Event struct {
 	Description    string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
 	Venue          string                 `protobuf:"bytes,4,opt,name=venue,proto3" json:"venue,omitempty"`
 	EventDate      string                 `protobuf:"bytes,5,opt,name=event_date,json=eventDate,proto3" json:"event_date,omitempty"`
-	TotalSeats     int32                  `protobuf:"varint,6,opt,name=total_seats,json=totalSeats,proto3" json:"total_seats,omitempty"`
-	AvailableSeats int32                  `protobuf:"varint,7,opt,name=available_seats,json=availableSeats,proto3" json:"available_seats,omitempty"`
+	TotalSeats     int64                  `protobuf:"varint,6,opt,name=total_seats,json=totalSeats,proto3" json:"total_seats,omitempty"`
+	AvailableSeats int64                  `protobuf:"varint,7,opt,name=available_seats,json=availableSeats,proto3" json:"available_seats,omitempty"`
 	PriceMinor     int64                  `protobuf:"varint,8,opt,name=price_minor,json=priceMinor,proto3" json:"price_minor,omitempty"`
 	CreatedAt      string                 `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt      string                 `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	Currency       string                 `protobuf:"bytes,11,opt,name=currency,proto3" json:"currency,omitempty"`
 	Version        int64                  `protobuf:"varint,12,opt,name=version,proto3" json:"version,omitempty"`
+	InventoryReady bool                   `protobuf:"varint,13,opt,name=inventory_ready,json=inventoryReady,proto3" json:"inventory_ready,omitempty"`
+	Status         string                 `protobuf:"bytes,14,opt,name=status,proto3" json:"status,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -105,14 +107,14 @@ func (x *Event) GetEventDate() string {
 	return ""
 }
 
-func (x *Event) GetTotalSeats() int32 {
+func (x *Event) GetTotalSeats() int64 {
 	if x != nil {
 		return x.TotalSeats
 	}
 	return 0
 }
 
-func (x *Event) GetAvailableSeats() int32 {
+func (x *Event) GetAvailableSeats() int64 {
 	if x != nil {
 		return x.AvailableSeats
 	}
@@ -152,6 +154,20 @@ func (x *Event) GetVersion() int64 {
 		return x.Version
 	}
 	return 0
+}
+
+func (x *Event) GetInventoryReady() bool {
+	if x != nil {
+		return x.InventoryReady
+	}
+	return false
+}
+
+func (x *Event) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
 }
 
 type GetEventRequest struct {
@@ -376,7 +392,7 @@ type CreateEventRequest struct {
 	Description   string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
 	Venue         string                 `protobuf:"bytes,3,opt,name=venue,proto3" json:"venue,omitempty"`
 	EventDate     string                 `protobuf:"bytes,4,opt,name=event_date,json=eventDate,proto3" json:"event_date,omitempty"`
-	TotalSeats    int32                  `protobuf:"varint,5,opt,name=total_seats,json=totalSeats,proto3" json:"total_seats,omitempty"`
+	TotalSeats    int64                  `protobuf:"varint,5,opt,name=total_seats,json=totalSeats,proto3" json:"total_seats,omitempty"`
 	PriceMinor    int64                  `protobuf:"varint,6,opt,name=price_minor,json=priceMinor,proto3" json:"price_minor,omitempty"`
 	Currency      string                 `protobuf:"bytes,7,opt,name=currency,proto3" json:"currency,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -441,7 +457,7 @@ func (x *CreateEventRequest) GetEventDate() string {
 	return ""
 }
 
-func (x *CreateEventRequest) GetTotalSeats() int32 {
+func (x *CreateEventRequest) GetTotalSeats() int64 {
 	if x != nil {
 		return x.TotalSeats
 	}
@@ -513,7 +529,7 @@ type UpdateEventRequest struct {
 	Description     string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
 	Venue           string                 `protobuf:"bytes,4,opt,name=venue,proto3" json:"venue,omitempty"`
 	EventDate       string                 `protobuf:"bytes,5,opt,name=event_date,json=eventDate,proto3" json:"event_date,omitempty"`
-	TotalSeats      int32                  `protobuf:"varint,6,opt,name=total_seats,json=totalSeats,proto3" json:"total_seats,omitempty"`
+	TotalSeats      int64                  `protobuf:"varint,6,opt,name=total_seats,json=totalSeats,proto3" json:"total_seats,omitempty"`
 	PriceMinor      int64                  `protobuf:"varint,7,opt,name=price_minor,json=priceMinor,proto3" json:"price_minor,omitempty"`
 	UpdateMask      *fieldmaskpb.FieldMask `protobuf:"bytes,8,opt,name=update_mask,json=updateMask,proto3" json:"update_mask,omitempty"`
 	Currency        string                 `protobuf:"bytes,9,opt,name=currency,proto3" json:"currency,omitempty"`
@@ -587,7 +603,7 @@ func (x *UpdateEventRequest) GetEventDate() string {
 	return ""
 }
 
-func (x *UpdateEventRequest) GetTotalSeats() int32 {
+func (x *UpdateEventRequest) GetTotalSeats() int64 {
 	if x != nil {
 		return x.TotalSeats
 	}
@@ -762,11 +778,203 @@ func (x *DeleteEventResponse) GetSuccess() bool {
 	return false
 }
 
+type PublishEventRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	EventId         string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	ExpectedVersion int64                  `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3" json:"expected_version,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *PublishEventRequest) Reset() {
+	*x = PublishEventRequest{}
+	mi := &file_catalog_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishEventRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishEventRequest) ProtoMessage() {}
+
+func (x *PublishEventRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_catalog_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishEventRequest.ProtoReflect.Descriptor instead.
+func (*PublishEventRequest) Descriptor() ([]byte, []int) {
+	return file_catalog_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *PublishEventRequest) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *PublishEventRequest) GetExpectedVersion() int64 {
+	if x != nil {
+		return x.ExpectedVersion
+	}
+	return 0
+}
+
+type PublishEventResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       int64                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublishEventResponse) Reset() {
+	*x = PublishEventResponse{}
+	mi := &file_catalog_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishEventResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishEventResponse) ProtoMessage() {}
+
+func (x *PublishEventResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_catalog_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishEventResponse.ProtoReflect.Descriptor instead.
+func (*PublishEventResponse) Descriptor() ([]byte, []int) {
+	return file_catalog_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *PublishEventResponse) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+type CancelEventRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	EventId         string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	ExpectedVersion int64                  `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3" json:"expected_version,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *CancelEventRequest) Reset() {
+	*x = CancelEventRequest{}
+	mi := &file_catalog_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelEventRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelEventRequest) ProtoMessage() {}
+
+func (x *CancelEventRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_catalog_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelEventRequest.ProtoReflect.Descriptor instead.
+func (*CancelEventRequest) Descriptor() ([]byte, []int) {
+	return file_catalog_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *CancelEventRequest) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *CancelEventRequest) GetExpectedVersion() int64 {
+	if x != nil {
+		return x.ExpectedVersion
+	}
+	return 0
+}
+
+type CancelEventResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       int64                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelEventResponse) Reset() {
+	*x = CancelEventResponse{}
+	mi := &file_catalog_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelEventResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelEventResponse) ProtoMessage() {}
+
+func (x *CancelEventResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_catalog_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelEventResponse.ProtoReflect.Descriptor instead.
+func (*CancelEventResponse) Descriptor() ([]byte, []int) {
+	return file_catalog_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *CancelEventResponse) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
 var File_catalog_proto protoreflect.FileDescriptor
 
 const file_catalog_proto_rawDesc = "" +
 	"\n" +
-	"\rcatalog.proto\x12\acatalog\x1a google/protobuf/field_mask.proto\"\xe3\x02\n" +
+	"\rcatalog.proto\x12\acatalog\x1a google/protobuf/field_mask.proto\"\xa4\x03\n" +
 	"\x05Event\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12 \n" +
@@ -774,9 +982,9 @@ const file_catalog_proto_rawDesc = "" +
 	"\x05venue\x18\x04 \x01(\tR\x05venue\x12\x1d\n" +
 	"\n" +
 	"event_date\x18\x05 \x01(\tR\teventDate\x12\x1f\n" +
-	"\vtotal_seats\x18\x06 \x01(\x05R\n" +
+	"\vtotal_seats\x18\x06 \x01(\x03R\n" +
 	"totalSeats\x12'\n" +
-	"\x0favailable_seats\x18\a \x01(\x05R\x0eavailableSeats\x12\x1f\n" +
+	"\x0favailable_seats\x18\a \x01(\x03R\x0eavailableSeats\x12\x1f\n" +
 	"\vprice_minor\x18\b \x01(\x03R\n" +
 	"priceMinor\x12\x1d\n" +
 	"\n" +
@@ -785,7 +993,9 @@ const file_catalog_proto_rawDesc = "" +
 	"updated_at\x18\n" +
 	" \x01(\tR\tupdatedAt\x12\x1a\n" +
 	"\bcurrency\x18\v \x01(\tR\bcurrency\x12\x18\n" +
-	"\aversion\x18\f \x01(\x03R\aversion\",\n" +
+	"\aversion\x18\f \x01(\x03R\aversion\x12'\n" +
+	"\x0finventory_ready\x18\r \x01(\bR\x0einventoryReady\x12\x16\n" +
+	"\x06status\x18\x0e \x01(\tR\x06status\",\n" +
 	"\x0fGetEventRequest\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\"8\n" +
 	"\x10GetEventResponse\x12$\n" +
@@ -806,7 +1016,7 @@ const file_catalog_proto_rawDesc = "" +
 	"\x05venue\x18\x03 \x01(\tR\x05venue\x12\x1d\n" +
 	"\n" +
 	"event_date\x18\x04 \x01(\tR\teventDate\x12\x1f\n" +
-	"\vtotal_seats\x18\x05 \x01(\x05R\n" +
+	"\vtotal_seats\x18\x05 \x01(\x03R\n" +
 	"totalSeats\x12\x1f\n" +
 	"\vprice_minor\x18\x06 \x01(\x03R\n" +
 	"priceMinor\x12\x1a\n" +
@@ -820,7 +1030,7 @@ const file_catalog_proto_rawDesc = "" +
 	"\x05venue\x18\x04 \x01(\tR\x05venue\x12\x1d\n" +
 	"\n" +
 	"event_date\x18\x05 \x01(\tR\teventDate\x12\x1f\n" +
-	"\vtotal_seats\x18\x06 \x01(\x05R\n" +
+	"\vtotal_seats\x18\x06 \x01(\x03R\n" +
 	"totalSeats\x12\x1f\n" +
 	"\vprice_minor\x18\a \x01(\x03R\n" +
 	"priceMinor\x12;\n" +
@@ -835,14 +1045,27 @@ const file_catalog_proto_rawDesc = "" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12)\n" +
 	"\x10expected_version\x18\x02 \x01(\x03R\x0fexpectedVersion\"/\n" +
 	"\x13DeleteEventResponse\x12\x18\n" +
-	"\asuccess\x18\x01 \x01(\bR\asuccess2\xf6\x02\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\"[\n" +
+	"\x13PublishEventRequest\x12\x19\n" +
+	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12)\n" +
+	"\x10expected_version\x18\x02 \x01(\x03R\x0fexpectedVersion\"0\n" +
+	"\x14PublishEventResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x03R\aversion\"Z\n" +
+	"\x12CancelEventRequest\x12\x19\n" +
+	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12)\n" +
+	"\x10expected_version\x18\x02 \x01(\x03R\x0fexpectedVersion\"/\n" +
+	"\x13CancelEventResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x03R\aversion2\xd5\x04\n" +
 	"\x0eCatalogService\x12?\n" +
 	"\bGetEvent\x12\x18.catalog.GetEventRequest\x1a\x19.catalog.GetEventResponse\x12E\n" +
 	"\n" +
 	"ListEvents\x12\x1a.catalog.ListEventsRequest\x1a\x1b.catalog.ListEventsResponse\x12H\n" +
 	"\vCreateEvent\x12\x1b.catalog.CreateEventRequest\x1a\x1c.catalog.CreateEventResponse\x12H\n" +
 	"\vUpdateEvent\x12\x1b.catalog.UpdateEventRequest\x1a\x1c.catalog.UpdateEventResponse\x12H\n" +
-	"\vDeleteEvent\x12\x1b.catalog.DeleteEventRequest\x1a\x1c.catalog.DeleteEventResponseB\x1bZ\x19/eventix/proto/catalog/pbb\x06proto3"
+	"\vDeleteEvent\x12\x1b.catalog.DeleteEventRequest\x1a\x1c.catalog.DeleteEventResponse\x12K\n" +
+	"\fPublishEvent\x12\x1c.catalog.PublishEventRequest\x1a\x1d.catalog.PublishEventResponse\x12F\n" +
+	"\x0fGetManagedEvent\x12\x18.catalog.GetEventRequest\x1a\x19.catalog.GetEventResponse\x12H\n" +
+	"\vCancelEvent\x12\x1b.catalog.CancelEventRequest\x1a\x1c.catalog.CancelEventResponseB\x1bZ\x19/eventix/proto/catalog/pbb\x06proto3"
 
 var (
 	file_catalog_proto_rawDescOnce sync.Once
@@ -856,7 +1079,7 @@ func file_catalog_proto_rawDescGZIP() []byte {
 	return file_catalog_proto_rawDescData
 }
 
-var file_catalog_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_catalog_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_catalog_proto_goTypes = []any{
 	(*Event)(nil),                 // 0: catalog.Event
 	(*GetEventRequest)(nil),       // 1: catalog.GetEventRequest
@@ -869,26 +1092,36 @@ var file_catalog_proto_goTypes = []any{
 	(*UpdateEventResponse)(nil),   // 8: catalog.UpdateEventResponse
 	(*DeleteEventRequest)(nil),    // 9: catalog.DeleteEventRequest
 	(*DeleteEventResponse)(nil),   // 10: catalog.DeleteEventResponse
-	(*fieldmaskpb.FieldMask)(nil), // 11: google.protobuf.FieldMask
+	(*PublishEventRequest)(nil),   // 11: catalog.PublishEventRequest
+	(*PublishEventResponse)(nil),  // 12: catalog.PublishEventResponse
+	(*CancelEventRequest)(nil),    // 13: catalog.CancelEventRequest
+	(*CancelEventResponse)(nil),   // 14: catalog.CancelEventResponse
+	(*fieldmaskpb.FieldMask)(nil), // 15: google.protobuf.FieldMask
 }
 var file_catalog_proto_depIdxs = []int32{
 	0,  // 0: catalog.GetEventResponse.event:type_name -> catalog.Event
 	0,  // 1: catalog.ListEventsResponse.events:type_name -> catalog.Event
 	0,  // 2: catalog.CreateEventResponse.event:type_name -> catalog.Event
-	11, // 3: catalog.UpdateEventRequest.update_mask:type_name -> google.protobuf.FieldMask
+	15, // 3: catalog.UpdateEventRequest.update_mask:type_name -> google.protobuf.FieldMask
 	0,  // 4: catalog.UpdateEventResponse.event:type_name -> catalog.Event
 	1,  // 5: catalog.CatalogService.GetEvent:input_type -> catalog.GetEventRequest
 	3,  // 6: catalog.CatalogService.ListEvents:input_type -> catalog.ListEventsRequest
 	5,  // 7: catalog.CatalogService.CreateEvent:input_type -> catalog.CreateEventRequest
 	7,  // 8: catalog.CatalogService.UpdateEvent:input_type -> catalog.UpdateEventRequest
 	9,  // 9: catalog.CatalogService.DeleteEvent:input_type -> catalog.DeleteEventRequest
-	2,  // 10: catalog.CatalogService.GetEvent:output_type -> catalog.GetEventResponse
-	4,  // 11: catalog.CatalogService.ListEvents:output_type -> catalog.ListEventsResponse
-	6,  // 12: catalog.CatalogService.CreateEvent:output_type -> catalog.CreateEventResponse
-	8,  // 13: catalog.CatalogService.UpdateEvent:output_type -> catalog.UpdateEventResponse
-	10, // 14: catalog.CatalogService.DeleteEvent:output_type -> catalog.DeleteEventResponse
-	10, // [10:15] is the sub-list for method output_type
-	5,  // [5:10] is the sub-list for method input_type
+	11, // 10: catalog.CatalogService.PublishEvent:input_type -> catalog.PublishEventRequest
+	1,  // 11: catalog.CatalogService.GetManagedEvent:input_type -> catalog.GetEventRequest
+	13, // 12: catalog.CatalogService.CancelEvent:input_type -> catalog.CancelEventRequest
+	2,  // 13: catalog.CatalogService.GetEvent:output_type -> catalog.GetEventResponse
+	4,  // 14: catalog.CatalogService.ListEvents:output_type -> catalog.ListEventsResponse
+	6,  // 15: catalog.CatalogService.CreateEvent:output_type -> catalog.CreateEventResponse
+	8,  // 16: catalog.CatalogService.UpdateEvent:output_type -> catalog.UpdateEventResponse
+	10, // 17: catalog.CatalogService.DeleteEvent:output_type -> catalog.DeleteEventResponse
+	12, // 18: catalog.CatalogService.PublishEvent:output_type -> catalog.PublishEventResponse
+	2,  // 19: catalog.CatalogService.GetManagedEvent:output_type -> catalog.GetEventResponse
+	14, // 20: catalog.CatalogService.CancelEvent:output_type -> catalog.CancelEventResponse
+	13, // [13:21] is the sub-list for method output_type
+	5,  // [5:13] is the sub-list for method input_type
 	5,  // [5:5] is the sub-list for extension type_name
 	5,  // [5:5] is the sub-list for extension extendee
 	0,  // [0:5] is the sub-list for field type_name
@@ -905,7 +1138,7 @@ func file_catalog_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_catalog_proto_rawDesc), len(file_catalog_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
