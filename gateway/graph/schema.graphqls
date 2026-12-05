@@ -16,7 +16,7 @@ input CreateEventInput {
     description: String
     venue: String!
     eventDate: Time!
-    totalSeats: Int!
+    totalSeats: Int64!
     priceMinor: Int64!
     currency: String!
 }
@@ -26,7 +26,6 @@ enum EventField {
     description
     venue
     eventDate
-    totalSeats
     priceMinor
     currency
 }
@@ -36,7 +35,6 @@ input UpdateEventInput {
     description: String
     venue: String
     eventDate: Time
-    totalSeats: Int
     priceMinor: Int64
     updateMask: [EventField!]
     currency: String
@@ -57,13 +55,15 @@ type Event {
     description: String
     venue: String!
     eventDate: Time!
-    totalSeats: Int!
-    availableSeats: Int!
+    totalSeats: Int64!
+    availableSeats: Int64!
     priceMinor: Int64!
     createdAt: Time
     updatedAt: Time
     currency: String!
     version: Int64!
+    inventoryReady: Boolean!
+    status: String!
 }
 
 type EventList {
@@ -77,7 +77,7 @@ type AuthPayload {
     userId: ID!
     accessToken: String!
     refreshToken: String!
-    expiresIn: Int!
+    expiresIn: Int64!
 }
 
 type GetMePayload {
@@ -94,13 +94,74 @@ input RefreshTokenInput {
 
 type RefreshTokenPayload {
     accessToken: String!
-    expiresIn: Int!
+    refreshToken: String!
+    expiresIn: Int64!
+}
+
+enum BookingStatus {
+    HELD
+    CONFIRMED
+    CANCELLED
+    EXPIRED
+}
+
+enum EventSeatStatus {
+    AVAILABLE
+    HELD
+    SOLD
+}
+
+type Booking {
+    id: ID!
+    userId: ID!
+    eventId: ID!
+    status: BookingStatus!
+    expiresAt: String!
+    unitPriceMinor: Int64!
+    totalAmountMinor: Int64!
+    currency: String!
+    createdAt: String!
+    updatedAt: String!
+    seatNumbers: [Int64!]!
+}
+
+type EventSeat {
+    seatNumber: Int64!
+    status: EventSeatStatus!
+}
+
+input CreateBookingInput {
+    eventId: ID!
+    seatNumbers: [Int64!]!
+    idempotencyKey: String!
+}
+
+input AddEventSeatsInput {
+    eventId: ID!
+    quantity: Int64!
+    operationId: ID!
+}
+
+type EventSeatsPage {
+    seats: [EventSeat!]!
+    nextAfterSeatNumber: Int64
+}
+
+type Session {
+    sessionId: ID!
+    createdAtUnixMs: Int64!
 }
 
 type Query {
+    getMe: GetMePayload!
+    listSessions: [Session!]!
+
     getEvent(id: ID!): Event!
     listEvents(input: ListEventsInput!): EventList!
-    getMe: GetMePayload!
+    managedEvent(id: ID!): Event!
+
+    booking(id: ID!): Booking!
+    eventSeats(eventId: ID!, afterSeatNumber: Int64, pageSize: Int): EventSeatsPage!
 }
 
 type Mutation {
@@ -108,8 +169,16 @@ type Mutation {
     login(input: LoginInput!): AuthPayload!
     logout(refreshToken: String!): Boolean!
     refreshToken(input: RefreshTokenInput!): RefreshTokenPayload!
+    revokeSession(id: ID!): Boolean!
     
     createEvent(input: CreateEventInput!): Event!
     updateEvent(id: ID!, input: UpdateEventInput!): Event!
     deleteEvent(id: ID!, expectedVersion: Int64!): Boolean!
+    publishEvent(id: ID!, expectedVersion: Int64!): Int64!
+    cancelEvent(id: ID!, expectedVersion: Int64!): Int64!
+
+    createBooking(input: CreateBookingInput!): Booking!
+    confirmBooking(id: ID!): Booking!
+    cancelBooking(id: ID!): Booking!
+    addEventSeats(input: AddEventSeatsInput!): Int64!
 }
