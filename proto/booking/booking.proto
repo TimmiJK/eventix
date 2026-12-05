@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package booking;
+
+option go_package = "/eventix/proto/booking/pb";
+
+enum BookingStatus {
+    BOOKING_STATUS_UNSPECIFIED = 0;
+    BOOKING_STATUS_HELD = 1;
+    BOOKING_STATUS_CONFIRMED = 2;
+    BOOKING_STATUS_CANCELLED = 3;
+    BOOKING_STATUS_EXPIRED = 4;
+}
+
+enum EventSeatStatus {
+    EVENT_SEAT_STATUS_UNSPECIFIED = 0;
+    EVENT_SEAT_STATUS_AVAILABLE = 1;
+    EVENT_SEAT_STATUS_HELD = 2;
+    EVENT_SEAT_STATUS_SOLD = 3;
+}
+
+message Booking {
+    string id = 1;
+    string user_id = 2;
+    string event_id = 3;
+    BookingStatus status = 4;
+    string expires_at = 5;
+    int64 unit_price_minor = 6;
+    int64 total_amount_minor = 7;
+    string currency = 8;
+    string created_at = 9;
+    string updated_at = 10;
+    repeated int64 seat_numbers = 12;
+}
+
+message EventSeat {
+    int64 seat_number = 1;
+    EventSeatStatus status = 2;
+}
+
+message CreateBookingRequest {
+    string event_id = 1;
+    repeated int64 seat_numbers = 2;
+    string idempotency_key = 3;
+}
+
+message CreateBookingResponse {
+    Booking booking = 1;
+}
+
+message GetBookingRequest {
+    string booking_id = 1;
+}
+
+message GetBookingResponse {
+    Booking booking = 1;
+}
+
+message ConfirmBookingRequest {
+    string booking_id = 1;
+}
+
+message ConfirmBookingResponse {
+    Booking booking = 1;
+}
+
+message CancelBookingRequest {
+    string booking_id = 1;
+}
+
+message CancelBookingResponse {
+    Booking booking = 1;
+}
+
+message ListEventSeatsRequest {
+    string event_id = 1;
+    int64 after_seat_number = 2;
+    int32 page_size = 3;
+}
+
+message ListEventSeatsResponse {
+    repeated EventSeat seats = 1;
+    optional int64 next_after_seat_number = 2;
+}
+
+message AddEventSeatsRequest {
+    string event_id = 1;
+    int64 quantity = 2;
+    string operation_id = 3;
+}
+
+message AddEventSeatsResponse {
+    int64 inventory_version = 1;
+}
+
+service BookingService {
+    rpc CreateBooking(CreateBookingRequest) returns (CreateBookingResponse);
+    rpc GetBooking(GetBookingRequest) returns (GetBookingResponse);
+    rpc ConfirmBooking(ConfirmBookingRequest) returns (ConfirmBookingResponse);
+    rpc CancelBooking(CancelBookingRequest) returns (CancelBookingResponse);
+    rpc ListEventSeats(ListEventSeatsRequest) returns (ListEventSeatsResponse);
+    rpc AddEventSeats(AddEventSeatsRequest) returns (AddEventSeatsResponse);
+}
