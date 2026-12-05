@@ -22,7 +22,7 @@ func LoadServiceClientTLS() (*tls.Config, error) {
 
 func LoadClientTLS(caFile, certFile, keyFile, serverName string) (*tls.Config, error) {
 	if serverName == "" {
-		return nil, fmt.Errorf("Kafka TLS server name is required")
+		return nil, fmt.Errorf("kafka TLS server name is required")
 	}
 
 	caPEM, err := os.ReadFile(caFile)
@@ -31,7 +31,7 @@ func LoadClientTLS(caFile, certFile, keyFile, serverName string) (*tls.Config, e
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("Kafka CA file contains no valid certificates")
+		return nil, fmt.Errorf("kafka CA file contains no valid certificates")
 	}
 
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
