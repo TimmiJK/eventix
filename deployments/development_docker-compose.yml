@@ -1,0 +1,192 @@
+x-backend-environment: &backend-environment
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_USER: "${DB_USER:?Set DB_USER in .env}"
+  DB_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in .env}"
+  DB_NAME: "${DB_NAME:?Set DB_NAME in .env}"
+  JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: eventix-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "127.0.0.1:${DB_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kafka:
+    image: apache/kafka:4.1.2
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: "${KAFKA_CLUSTER_ID:?Set the Kafka cluster ID}"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+      - ./kafka/config:/mnt/shared/config:ro
+      - ./kafka/secrets/broker:/run/kafka-broker:ro
+    networks: [events]
+    healthcheck:
+      test:
+        - CMD
+        - /opt/kafka/bin/kafka-topics.sh
+        - --bootstrap-server
+        - kafka:29092
+        - --command-config
+        - /run/kafka-broker/client.properties
+        - --list
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    #networks:
+     # - eventix-network
+  kafka-init:
+    image: apache/kafka:4.1.2
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks: [events]
+    volumes:
+      - ./kafka/secrets/admin:/run/kafka-admin:ro
+      - ./kafka/init.sh:/run/kafka-init.sh:ro
+    entrypoint: ["/bin/sh", "/run/kafka-init.sh"]
+
+  redis:
+    image: redis:8
+    container_name: eventix-redis
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory-policy
+      - noeviction
+      - --aclfile
+      - /run/redis/users.acl
+    environment:
+      REDISCLI_AUTH: "${REDIS_HEALTH_PASSWORD:?Set REDIS_HEALTH_PASSWORD}"
+    volumes:
+      - redis_data:/data
+      - ./redis/users.acl:/run/redis/users.acl:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --user health --raw PING | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [sessions]
+  migrate:
+    image: migrate/migrate:v4.20.1
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ../migrations:/migrations:ro
+    command:
+      - -path=/migrations
+      - -database
+      - "${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL in .env}"
+      - up
+
+  auth:
+    build:
+      context: ..
+      dockerfile: services/auth/Dockerfile
+    restart: unless-stopped
+    networks: [default, sessions]
+    environment:
+      <<: *backend-environment
+      REDIS_URL: "${REDIS_AUTH_URL:?Set REDIS_AUTH_URL}"
+      AUTH_GRPC_PORT: "50051"
+      JWT_ACCESS_TOKEN_EXPIRATION: "${JWT_ACCESS_TOKEN_EXPIRATION:-15m}"
+      JWT_REFRESH_TOKEN_EXPIRATION: "${JWT_REFRESH_TOKEN_EXPIRATION:-168h}"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  catalog:
+    build:
+      context: ..
+      dockerfile: services/catalog/Dockerfile
+    restart: unless-stopped
+    networks: [default, sessions, events]
+    environment:
+      <<: *backend-environment
+      REDIS_URL: "${REDIS_CATALOG_URL:?Set REDIS_CATALOG_URL}"
+      CATALOG_GRPC_PORT: "50052"
+      KAFKA_ADDR: kafka:29092
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./kafka/secrets/catalog:/run/kafka-client:ro
+
+  booking:
+    build:
+      context: ..
+      dockerfile: services/booking/Dockerfile
+    restart: unless-stopped
+    networks: [default, sessions, events]
+    environment:
+      <<: *backend-environment
+      REDIS_URL: "${REDIS_BOOKING_URL:?Set REDIS_BOOKING_URL}"
+      BOOKING_GRPC_PORT: "50053"
+      KAFKA_ADDR: kafka:29092
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./kafka/secrets/booking:/run/kafka-client:ro
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: "${APP_ENV:-development}"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+      GATEWAY_PORT: "8080"
+      AUTH_SERVICE_ADDR: auth:50051
+      CATALOG_SERVICE_ADDR: catalog:50052
+      BOOKING_SERVICE_ADDR: booking:50053
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      auth:
+        condition: service_started
+      catalog:
+        condition: service_started
+      booking:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  kafka_data:
+  redis_data:
+
+networks:
+  sessions:
+    internal: true
+  events:
+    internal: true

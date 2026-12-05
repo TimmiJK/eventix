@@ -20,6 +20,9 @@ profile.cov
 
 # env file
 .env
+deployments/EventixKafkaPki/
+deployments/redis/
+deployments/kafka/
 
 # log
 *.log

@@ -9,3 +9,8 @@ docker-compose.yml
 **/tmp/
 **/test/
 **/*_test.go
+deployments/EventixKafkaPki/
+deployments/redis/
+deployments/kafka/
+**/logs/
+**/*.log
