@@ -3,9 +3,11 @@ package tests
 import (
 	"context"
 	"database/sql"
+	"eventix/pkg/eventlimits"
 	"eventix/pkg/helpers"
 	"eventix/proto/catalog/pb"
 	"eventix/services/catalog/internal/catalogctx"
+	"eventix/services/catalog/internal/models"
 	"eventix/services/catalog/internal/repository"
 	catalog "eventix/services/catalog/internal/service"
 	"log/slog"
@@ -29,14 +31,182 @@ func catalogActor(t *testing.T, db *sql.DB, role string) (context.Context, uuid.
 	return catalogctx.WithUserIDAndRole(context.Background(), id, role), id
 }
 
-func TestCatalog_ConcurrentUpdatesAndStaleDelete(t *testing.T) {
-	env := helpers.SetupTestEnvironment(t, "catalog")
-	defer env.Cleanup(t)
+func publishCatalogFixture(t *testing.T, ctx context.Context, repo *repository.PostgresStorage, manager *catalog.CatalogManager, eventID string, expectedVersion int64) {
+	t.Helper()
+	require.NoError(t, repo.ApplyInventorySnapshot(ctx, uuid.New(), models.InventorySnapshot{
+		EventID: uuid.MustParse(eventID), InventoryVersion: 1,
+	}))
+	_, err := manager.PublishEvent(ctx, &pb.PublishEventRequest{EventId: eventID, ExpectedVersion: expectedVersion})
+	require.NoError(t, err)
+}
 
-	manager := catalog.NewCatalogManager(repository.NewPostgresStorage(env.DB), slog.New(slog.DiscardHandler))
-	owner, _ := catalogActor(t, env.DB, "organizer")
-	other, _ := catalogActor(t, env.DB, "organizer")
-	admin, _ := catalogActor(t, env.DB, "admin")
+func TestCatalog_PublishEvent(t *testing.T) {
+	db := helpers.StartTestPostgres(t)
+	repo := repository.NewPostgresStorage(db)
+	manager := catalog.NewCatalogManager(repo, slog.New(slog.DiscardHandler))
+	owner, _ := catalogActor(t, db, "organizer")
+	other, _ := catalogActor(t, db, "organizer")
+	admin, _ := catalogActor(t, db, "admin")
+	created, err := manager.CreateEvent(owner, &pb.CreateEventRequest{
+		Title: "Publish event", Venue: "Hall",
+		EventDate:  time.Now().Add(time.Hour).Format(time.RFC3339),
+		TotalSeats: 2, PriceMinor: 100, Currency: "RUB",
+	})
+	require.NoError(t, err)
+	event := created.GetEvent()
+	require.False(t, event.GetInventoryReady())
+	req := &pb.PublishEventRequest{EventId: event.GetId(), ExpectedVersion: event.GetVersion()}
+	get := &pb.GetEventRequest{EventId: event.GetId()}
+	assertListed := func(want int) {
+		t.Helper()
+		for _, query := range []string{"", "Publish event"} {
+			response, err := manager.ListEvents(t.Context(), &pb.ListEventsRequest{Page: 1, PageSize: 10, SearchQuery: query})
+			require.NoError(t, err)
+			assert.Len(t, response.GetEvents(), want, "query %q", query)
+			assert.Equal(t, int32(want), response.GetTotalCount(), "query %q", query)
+		}
+	}
+	assertListed(0)
+	_, err = manager.GetEvent(t.Context(), get)
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, err = manager.GetManagedEvent(other, get)
+	require.Equal(t, codes.NotFound, status.Code(err))
+	for _, actor := range []context.Context{owner, admin} {
+		managed, err := manager.GetManagedEvent(actor, get)
+		require.NoError(t, err)
+		assert.Equal(t, "DRAFT", managed.GetEvent().GetStatus())
+	}
+
+	_, err = manager.PublishEvent(owner, req)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	_, err = manager.PublishEvent(other, req)
+	require.Equal(t, codes.NotFound, status.Code(err))
+
+	snapshot := models.InventorySnapshot{
+		EventID: uuid.MustParse(event.GetId()), InventoryVersion: 1,
+		TotalSeats: 2, AvailableSeats: 2,
+	}
+	require.NoError(t, repo.ApplyInventorySnapshot(t.Context(), uuid.New(), snapshot))
+
+	type result struct {
+		response *pb.PublishEventResponse
+		err      error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for _, actor := range []context.Context{owner, admin} {
+		go func() {
+			<-start
+			response, err := manager.PublishEvent(actor, req)
+			results <- result{response, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first.err)
+	require.Equal(t, int64(2), first.response.GetVersion())
+	require.Equal(t, codes.Aborted, status.Code(second.err))
+	_, err = manager.PublishEvent(owner, &pb.PublishEventRequest{EventId: event.GetId(), ExpectedVersion: 2})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	var eventStatus string
+	var version int64
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		"SELECT status, version FROM events WHERE id = $1", event.GetId(),
+	).Scan(&eventStatus, &version))
+	assert.Equal(t, "PUBLISHED", eventStatus)
+	assert.Equal(t, int64(2), version)
+	assertListed(1)
+
+	_, err = manager.CancelEvent(other, &pb.CancelEventRequest{EventId: event.GetId(), ExpectedVersion: 2})
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, err = manager.CancelEvent(owner, &pb.CancelEventRequest{EventId: event.GetId(), ExpectedVersion: 1})
+	require.Equal(t, codes.Aborted, status.Code(err))
+	cancelled, err := manager.CancelEvent(owner, &pb.CancelEventRequest{EventId: event.GetId(), ExpectedVersion: 2})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), cancelled.GetVersion())
+	_, err = manager.CancelEvent(owner, &pb.CancelEventRequest{EventId: event.GetId(), ExpectedVersion: 3})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	managed, err := manager.GetManagedEvent(owner, get)
+	require.NoError(t, err)
+	assert.Equal(t, "CANCELLED", managed.GetEvent().GetStatus())
+	assert.Equal(t, int64(3), managed.GetEvent().GetVersion())
+	_, err = manager.GetEvent(t.Context(), get)
+	require.Equal(t, codes.NotFound, status.Code(err))
+	assertListed(0)
+}
+
+func TestCatalog_InventorySnapshot(t *testing.T) {
+	db := helpers.StartTestPostgres(t)
+	repo := repository.NewPostgresStorage(db)
+	manager := catalog.NewCatalogManager(repo, slog.New(slog.DiscardHandler))
+	owner, ownerID := catalogActor(t, db, "organizer")
+	const totalSeats int64 = eventlimits.MaxSeatsPerEvent
+	req := &pb.CreateEventRequest{
+		Title: "Capacity", Venue: "Hall",
+		EventDate:  time.Now().Add(time.Hour).Format(time.RFC3339),
+		TotalSeats: totalSeats + 1, PriceMinor: 100, Currency: "RUB",
+	}
+	_, err := manager.CreateEvent(owner, req)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	req.TotalSeats = totalSeats
+	created, err := manager.CreateEvent(owner, req)
+	require.NoError(t, err)
+	event := created.GetEvent()
+	assert.Zero(t, event.GetTotalSeats())
+	assert.False(t, event.GetInventoryReady())
+
+	var messageType string
+	var initialSeats int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `
+		SELECT message_type, (payload->>'initial_seats')::bigint
+		FROM catalog_outbox WHERE event_id = $1
+	`, event.GetId()).Scan(&messageType, &initialSeats))
+	assert.Equal(t, "EventCreated.v1", messageType)
+	assert.Equal(t, totalSeats, initialSeats)
+
+	_, err = manager.UpdateEvent(owner, &pb.UpdateEventRequest{
+		EventId: event.GetId(), ExpectedVersion: event.GetVersion(), TotalSeats: totalSeats + 1,
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"total_seats"}},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	messageID := uuid.New()
+	snapshot := models.InventorySnapshot{
+		EventID: uuid.MustParse(event.GetId()), InventoryVersion: 1<<31 + 1,
+		TotalSeats: totalSeats, AvailableSeats: totalSeats - 1, SoldSeats: 1,
+	}
+	require.NoError(t, repo.ApplyInventorySnapshot(t.Context(), messageID, snapshot))
+
+	stale := snapshot
+	stale.InventoryVersion--
+	stale.AvailableSeats, stale.SoldSeats = totalSeats, 0
+	require.NoError(t, repo.ApplyInventorySnapshot(t.Context(), uuid.New(), stale))
+	duplicate := stale
+	duplicate.InventoryVersion = snapshot.InventoryVersion + 1
+	require.NoError(t, repo.ApplyInventorySnapshot(t.Context(), messageID, duplicate))
+
+	current, err := manager.GetManagedEvent(owner, &pb.GetEventRequest{EventId: event.GetId()})
+	require.NoError(t, err)
+	assert.True(t, current.GetEvent().GetInventoryReady())
+	assert.Equal(t, totalSeats, current.GetEvent().GetTotalSeats())
+	assert.Equal(t, totalSeats-1, current.GetEvent().GetAvailableSeats())
+	assert.Equal(t, event.GetVersion(), current.GetEvent().GetVersion())
+	stored, err := repo.GetManagedEvent(t.Context(), snapshot.EventID, ownerID, false)
+	require.NoError(t, err)
+	assert.Equal(t, snapshot.InventoryVersion, stored.InventoryVersion)
+}
+
+func TestCatalog_ConcurrentUpdatesAndStaleDelete(t *testing.T) {
+	db := helpers.StartTestPostgres(t)
+
+	manager := catalog.NewCatalogManager(repository.NewPostgresStorage(db), slog.New(slog.DiscardHandler))
+	owner, _ := catalogActor(t, db, "organizer")
+	other, _ := catalogActor(t, db, "organizer")
+	admin, _ := catalogActor(t, db, "admin")
 	created, err := manager.CreateEvent(owner, &pb.CreateEventRequest{
 		Title: "Concurrent updates", Venue: "Hall",
 		EventDate:  time.Now().Add(24 * time.Hour).Format(time.RFC3339),
@@ -91,7 +261,7 @@ func TestCatalog_ConcurrentUpdatesAndStaleDelete(t *testing.T) {
 	require.Equal(t, codes.Aborted, status.Code(err))
 	assert.Nil(t, deleted)
 
-	current, err := manager.GetEvent(context.Background(), &pb.GetEventRequest{EventId: event.GetId()})
+	current, err := manager.GetManagedEvent(owner, &pb.GetEventRequest{EventId: event.GetId()})
 	require.NoError(t, err)
 	assert.Equal(t, first.response.GetEvent().GetTitle(), current.GetEvent().GetTitle())
 	assert.Equal(t, int64(2), current.GetEvent().GetVersion())
@@ -103,50 +273,14 @@ func TestCatalog_ConcurrentUpdatesAndStaleDelete(t *testing.T) {
 	assert.True(t, deleted.GetSuccess())
 }
 
-func TestCatalog_ResizeCapacityPreservesOccupiedSeats(t *testing.T) {
-	env := helpers.SetupTestEnvironment(t, "catalog")
-	defer env.Cleanup(t)
-
-	manager := catalog.NewCatalogManager(repository.NewPostgresStorage(env.DB), slog.New(slog.DiscardHandler))
-	ctx, _ := catalogActor(t, env.DB, "organizer")
-	created, err := manager.CreateEvent(ctx, &pb.CreateEventRequest{
-		Title: "Capacity", Venue: "Hall",
-		EventDate:  time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		TotalSeats: 100, PriceMinor: 20000, Currency: "RUB",
-	})
-	require.NoError(t, err)
-	eventID := created.GetEvent().GetId()
-
-	// Simulate 30 occupied seats while Booking is still under development.
-	_, err = env.DB.Exec("UPDATE events SET available_seats = 70 WHERE id = $1", eventID)
-	require.NoError(t, err)
-
-	resize := func(seats int32, version int64) (*pb.UpdateEventResponse, error) {
-		return manager.UpdateEvent(ctx, &pb.UpdateEventRequest{
-			EventId: eventID, ExpectedVersion: version, TotalSeats: seats,
-			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"total_seats"}},
-		})
-	}
-
-	_, err = resize(29, 1)
-	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-
-	resp, err := resize(50, 1)
-	require.NoError(t, err)
-	assert.Equal(t, int32(50), resp.GetEvent().GetTotalSeats())
-	assert.Equal(t, int32(20), resp.GetEvent().GetAvailableSeats())
-	assert.Equal(t, int64(2), resp.GetEvent().GetVersion())
-}
-
 func TestGRPCServiceCatalog(t *testing.T) {
-	env := helpers.SetupTestEnvironment(t, "catalog")
-	defer env.Cleanup(t)
+	db := helpers.StartTestPostgres(t)
 
-	repo := repository.NewPostgresStorage(env.DB)
+	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
 	catalogManager := catalog.NewCatalogManager(repo, logger)
 
-	ctx, _ := catalogActor(t, env.DB, "admin")
+	ctx, _ := catalogActor(t, db, "admin")
 
 	var eventID1 string
 	t.Run("CreateEvent", func(t *testing.T) {
@@ -169,16 +303,16 @@ func TestGRPCServiceCatalog(t *testing.T) {
 		assert.Equal(t, "Wonderful event near you", resp.Event.Description)
 		assert.Equal(t, "Delaware", resp.Event.Venue)
 		assert.Equal(t, "2027-06-15T21:00:00Z", resp.Event.EventDate)
-		assert.Equal(t, int32(150), resp.Event.TotalSeats)
+		assert.Equal(t, int64(0), resp.Event.TotalSeats)
 		assert.Equal(t, int64(9999), resp.Event.PriceMinor)
 	})
 
-	t.Run("GetEvent", func(t *testing.T) {
+	t.Run("GetManagedEvent", func(t *testing.T) {
 		req := pb.GetEventRequest{
 			EventId: eventID1,
 		}
 
-		resp, err := catalogManager.GetEvent(ctx, &req)
+		resp, err := catalogManager.GetManagedEvent(ctx, &req)
 		require.NoError(t, err)
 
 		assert.Equal(t, eventID1, resp.Event.Id)
@@ -186,20 +320,19 @@ func TestGRPCServiceCatalog(t *testing.T) {
 		assert.Equal(t, "Wonderful event near you", resp.Event.Description)
 		assert.Equal(t, "Delaware", resp.Event.Venue)
 		assert.Equal(t, "2027-06-15T21:00:00Z", resp.Event.EventDate)
-		assert.Equal(t, int32(150), resp.Event.TotalSeats)
+		assert.Equal(t, int64(0), resp.Event.TotalSeats)
 		assert.Equal(t, int64(9999), resp.Event.PriceMinor)
 	})
 
 	t.Run("UpdateEvent", func(t *testing.T) {
 		req := pb.UpdateEventRequest{
 			ExpectedVersion: 1,
-			UpdateMask:      &fieldmaskpb.FieldMask{Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor", "currency"}},
+			UpdateMask:      &fieldmaskpb.FieldMask{Paths: []string{"title", "description", "venue", "event_date", "price_minor", "currency"}},
 			EventId:         eventID1,
 			Title:           "SUPER AWESOME Cool event",
 			Description:     "Wonderful event near you",
 			Venue:           "Delaware",
 			EventDate:       "2027-06-15T21:00:00.000Z",
-			TotalSeats:      250,
 			PriceMinor:      9999,
 			Currency:        "RUB",
 		}
@@ -212,7 +345,7 @@ func TestGRPCServiceCatalog(t *testing.T) {
 		assert.Equal(t, "Wonderful event near you", resp.Event.Description)
 		assert.Equal(t, "Delaware", resp.Event.Venue)
 		assert.Equal(t, "2027-06-15T21:00:00Z", resp.Event.EventDate)
-		assert.Equal(t, int32(250), resp.Event.TotalSeats)
+		assert.Equal(t, int64(0), resp.Event.TotalSeats)
 		assert.Equal(t, int64(9999), resp.Event.PriceMinor)
 	})
 
@@ -223,7 +356,7 @@ func TestGRPCServiceCatalog(t *testing.T) {
 			Description: "Test description",
 			Venue:       "Los Angeles",
 			EventDate:   "2027-11-22T17:00:00.000Z",
-			TotalSeats:  2000,
+			TotalSeats:  0,
 			PriceMinor:  12000,
 			Currency:    "RUB",
 		}
@@ -232,6 +365,7 @@ func TestGRPCServiceCatalog(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, resp)
 		eventID2 = resp.Event.Id
+		publishCatalogFixture(t, ctx, repo, catalogManager, eventID2, resp.GetEvent().GetVersion())
 	})
 
 	t.Run("ListEvents", func(t *testing.T) {
@@ -244,23 +378,15 @@ func TestGRPCServiceCatalog(t *testing.T) {
 		resp, err := catalogManager.ListEvents(ctx, &req)
 		require.NoError(t, err)
 		assert.NotEmpty(t, resp)
-		assert.Equal(t, 2, len(resp.Events))
+		require.Len(t, resp.Events, 1)
 
 		assert.Equal(t, eventID2, resp.Events[0].Id)
 		assert.Equal(t, "New event", resp.Events[0].Title)
 		assert.Equal(t, "Test description", resp.Events[0].Description)
 		assert.Equal(t, "Los Angeles", resp.Events[0].Venue)
 		assert.Equal(t, "2027-11-22T17:00:00Z", resp.Events[0].EventDate)
-		assert.Equal(t, int32(2000), resp.Events[0].TotalSeats)
+		assert.Equal(t, int64(0), resp.Events[0].TotalSeats)
 		assert.Equal(t, int64(100*(120)), resp.Events[0].PriceMinor)
-
-		assert.Equal(t, eventID1, resp.Events[1].Id)
-		assert.Equal(t, "SUPER AWESOME Cool event", resp.Events[1].Title)
-		assert.Equal(t, "Wonderful event near you", resp.Events[1].Description)
-		assert.Equal(t, "Delaware", resp.Events[1].Venue)
-		assert.Equal(t, "2027-06-15T21:00:00Z", resp.Events[1].EventDate)
-		assert.Equal(t, int32(250), resp.Events[1].TotalSeats)
-		assert.Equal(t, int64(9999), resp.Events[1].PriceMinor)
 	})
 
 	t.Run("DeleteEvent", func(t *testing.T) {
@@ -279,7 +405,7 @@ func TestGRPCServiceCatalog(t *testing.T) {
 			EventId: eventID1,
 		}
 
-		resp, err := catalogManager.GetEvent(ctx, &req)
+		resp, err := catalogManager.GetManagedEvent(ctx, &req)
 		require.Error(t, err)
 		assert.Empty(t, resp)
 
@@ -303,20 +429,19 @@ func TestGRPCServiceCatalog(t *testing.T) {
 		assert.Equal(t, "Test description", resp.Event.Description)
 		assert.Equal(t, "Los Angeles", resp.Event.Venue)
 		assert.Equal(t, "2027-11-22T17:00:00Z", resp.Event.EventDate)
-		assert.Equal(t, int32(2000), resp.Event.TotalSeats)
+		assert.Equal(t, int64(0), resp.Event.TotalSeats)
 		assert.Equal(t, int64(100*(120)), resp.Event.PriceMinor)
 	})
 }
 
 func TestCatalog_EventNotFoundAndDuplicateKey(t *testing.T) {
-	env := helpers.SetupTestEnvironment(t, "catalog")
-	defer env.Cleanup(t)
+	db := helpers.StartTestPostgres(t)
 
-	repo := repository.NewPostgresStorage(env.DB)
+	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
 	catalogManager := catalog.NewCatalogManager(repo, logger)
 
-	ctx, _ := catalogActor(t, env.DB, "admin")
+	ctx, _ := catalogActor(t, db, "admin")
 
 	req := pb.CreateEventRequest{
 		Title:       "Test Event",
@@ -336,7 +461,7 @@ func TestCatalog_EventNotFoundAndDuplicateKey(t *testing.T) {
 	assert.Equal(t, "", resp.Event.Description)
 	assert.Equal(t, "Dallas", resp.Event.Venue)
 	assert.Equal(t, "2027-06-15T21:00:00Z", resp.Event.EventDate)
-	assert.Equal(t, int32(5000), resp.Event.TotalSeats)
+	assert.Equal(t, int64(0), resp.Event.TotalSeats)
 	assert.Equal(t, int64(2011), resp.Event.PriceMinor)
 
 	t.Run("GetNotExistEvent", func(t *testing.T) {
@@ -378,13 +503,12 @@ func TestCatalog_EventNotFoundAndDuplicateKey(t *testing.T) {
 	t.Run("UpdateNotExistEvent", func(t *testing.T) {
 		req := pb.UpdateEventRequest{
 			ExpectedVersion: 1,
-			UpdateMask:      &fieldmaskpb.FieldMask{Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor", "currency"}},
+			UpdateMask:      &fieldmaskpb.FieldMask{Paths: []string{"title", "description", "venue", "event_date", "price_minor", "currency"}},
 			EventId:         uuid.NewString(),
 			Title:           "Fodjgss",
 			Description:     "",
 			Venue:           "Dallas",
 			EventDate:       "2027-06-15T21:00:00.000Z",
-			TotalSeats:      5000,
 			PriceMinor:      2011,
 			Currency:        "RUB",
 		}
@@ -417,14 +541,13 @@ func TestCatalog_EventNotFoundAndDuplicateKey(t *testing.T) {
 }
 
 func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
-	env := helpers.SetupTestEnvironment(t, "catalog")
-	defer env.Cleanup(t)
+	db := helpers.StartTestPostgres(t)
 
-	repo := repository.NewPostgresStorage(env.DB)
+	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
 	catalogManager := catalog.NewCatalogManager(repo, logger)
 
-	ctx, _ := catalogActor(t, env.DB, "admin")
+	ctx, _ := catalogActor(t, db, "admin")
 
 	citys := []string{"London", "Berlin", "Gamburg", "Paris", "Butan", "Hon kong", "Tokyo", "Osaka", "London", "Berlin", "Gamburg", "Paris", "Butan", "Hon kong", "Tokyo", "Osaka", "Hon kong", "Tokyo", "London", "Berlin"}
 
@@ -436,7 +559,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 				Description: "Description " + strconv.Itoa(i),
 				Venue:       citys[i],
 				EventDate:   time.Date(2027, 5, 2-2*i, 21, 0, 0, 0, time.UTC).Format(time.RFC3339),
-				TotalSeats:  int32(250 + 50*i),
+				TotalSeats:  0,
 				PriceMinor:  int64(100 * (20 + 50*i)),
 				Currency:    "RUB",
 			}
@@ -446,7 +569,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 				Description: "Description " + strconv.Itoa(i),
 				Venue:       citys[i],
 				EventDate:   time.Date(2027, 5, 2-2*i, 21, 0, 0, 0, time.UTC).Format(time.RFC3339),
-				TotalSeats:  int32(250 + 50*i),
+				TotalSeats:  0,
 				PriceMinor:  int64(100 * (20 + 50*i)),
 				Currency:    "RUB",
 			}
@@ -454,7 +577,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 
 		resp, err := catalogManager.CreateEvent(ctx, &req)
 		require.NoError(t, err)
-		assert.NotEmpty(t, resp)
+		publishCatalogFixture(t, ctx, repo, catalogManager, resp.GetEvent().GetId(), resp.GetEvent().GetVersion())
 	}
 
 	t.Run("ListOf4Events", func(t *testing.T) {
@@ -482,7 +605,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 			assert.Equal(t, "Description "+strconv.Itoa(i), resp.Events[i].Description)
 			assert.Equal(t, citys[i], resp.Events[i].Venue)
 			assert.Equal(t, time.Date(2027, 5, 2-2*i, 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[i].EventDate)
-			assert.Equal(t, int32(250+50*i), resp.Events[i].TotalSeats)
+			assert.Equal(t, int64(0), resp.Events[i].TotalSeats)
 			assert.Equal(t, int64(100*(20+50*i)), resp.Events[i].PriceMinor)
 		}
 	})
@@ -505,7 +628,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		assert.Equal(t, "Description 0", resp.Events[0].Description)
 		assert.Equal(t, "London", resp.Events[0].Venue)
 		assert.Equal(t, time.Date(2027, 5, 2-2*0, 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[0].EventDate)
-		assert.Equal(t, int32(250+50*0), resp.Events[0].TotalSeats)
+		assert.Equal(t, int64(0), resp.Events[0].TotalSeats)
 		assert.Equal(t, int64(100*(20+50*0)), resp.Events[0].PriceMinor)
 
 		assert.NotEmpty(t, resp.Events[1].Id)
@@ -513,7 +636,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		assert.Equal(t, "Description 1", resp.Events[1].Description)
 		assert.Equal(t, "Berlin", resp.Events[1].Venue)
 		assert.Equal(t, time.Date(2027, 5, 2-2*1, 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[1].EventDate)
-		assert.Equal(t, int32(250+50*1), resp.Events[1].TotalSeats)
+		assert.Equal(t, int64(0), resp.Events[1].TotalSeats)
 		assert.Equal(t, int64(100*(20+50*1)), resp.Events[1].PriceMinor)
 
 	})
@@ -537,7 +660,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 			assert.Equal(t, "Description "+strconv.Itoa(2*i+1), resp.Events[i].Description)
 			assert.Equal(t, citys[2*i+1], resp.Events[i].Venue)
 			assert.Equal(t, time.Date(2027, 5, 2-2*(2*i+1), 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[i].EventDate)
-			assert.Equal(t, int32(250+50*(2*i+1)), resp.Events[i].TotalSeats)
+			assert.Equal(t, int64(0), resp.Events[i].TotalSeats)
 			assert.Equal(t, int64(100*(20+50*(2*i+1))), resp.Events[i].PriceMinor)
 		}
 	})
@@ -561,7 +684,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 			assert.Equal(t, "Description "+strconv.Itoa(10+2*i+1), resp.Events[i].Description)
 			assert.Equal(t, citys[10+2*i+1], resp.Events[i].Venue)
 			assert.Equal(t, time.Date(2027, 5, 2-2*(10+2*i+1), 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[i].EventDate)
-			assert.Equal(t, int32(250+50*(10+2*i+1)), resp.Events[i].TotalSeats)
+			assert.Equal(t, int64(0), resp.Events[i].TotalSeats)
 			assert.Equal(t, int64(100*(20+50*(10+2*i+1))), resp.Events[i].PriceMinor)
 		}
 	})
@@ -598,7 +721,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		assert.Equal(t, "Description 0", resp.Events[0].Description)
 		assert.Equal(t, citys[0], resp.Events[0].Venue)
 		assert.Equal(t, time.Date(2027, 5, 2-2*0, 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[0].EventDate)
-		assert.Equal(t, int32(250+50*0), resp.Events[0].TotalSeats)
+		assert.Equal(t, int64(0), resp.Events[0].TotalSeats)
 		assert.Equal(t, int64(100*(20+50*0)), resp.Events[0].PriceMinor)
 
 		assert.NotEmpty(t, resp.Events[1].Id)
@@ -606,7 +729,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		assert.Equal(t, "Description 8", resp.Events[1].Description)
 		assert.Equal(t, citys[8], resp.Events[1].Venue)
 		assert.Equal(t, time.Date(2027, 5, 2-2*8, 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[1].EventDate)
-		assert.Equal(t, int32(250+50*8), resp.Events[1].TotalSeats)
+		assert.Equal(t, int64(0), resp.Events[1].TotalSeats)
 		assert.Equal(t, int64(100*(20+50*8)), resp.Events[1].PriceMinor)
 
 		assert.NotEmpty(t, resp.Events[2].Id)
@@ -614,7 +737,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		assert.Equal(t, "Description 18", resp.Events[2].Description)
 		assert.Equal(t, citys[18], resp.Events[2].Venue)
 		assert.Equal(t, time.Date(2027, 5, 2-2*18, 21, 0, 0, 0, time.UTC).Format(time.RFC3339), resp.Events[2].EventDate)
-		assert.Equal(t, int32(250+50*18), resp.Events[2].TotalSeats)
+		assert.Equal(t, int64(0), resp.Events[2].TotalSeats)
 		assert.Equal(t, int64(100*(20+50*18)), resp.Events[2].PriceMinor)
 
 	})
@@ -624,14 +747,14 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		Description: "Wonderful event near you",
 		Venue:       "Delaware",
 		EventDate:   "2027-06-15T21:00:00.000Z",
-		TotalSeats:  150,
+		TotalSeats:  0,
 		PriceMinor:  9999,
 		Currency:    "RUB",
 	}
 
 	resp, err := catalogManager.CreateEvent(ctx, &req)
 	require.NoError(t, err)
-	assert.NotEmpty(t, resp)
+	publishCatalogFixture(t, ctx, repo, catalogManager, resp.GetEvent().GetId(), resp.GetEvent().GetVersion())
 
 	t.Run("ChangeSpecialSymbolsInSearchQuery", func(t *testing.T) {
 
@@ -651,7 +774,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		assert.Equal(t, "Wonderful event near you", resp.Events[0].Description)
 		assert.Equal(t, "Delaware", resp.Events[0].Venue)
 		assert.Equal(t, "2027-06-15T21:00:00Z", resp.Events[0].EventDate)
-		assert.Equal(t, int32(150), resp.Events[0].TotalSeats)
+		assert.Equal(t, int64(0), resp.Events[0].TotalSeats)
 		assert.Equal(t, int64(9999), resp.Events[0].PriceMinor)
 	})
 
@@ -681,7 +804,7 @@ func TestCatalog_PaginationAndSearchQuery(t *testing.T) {
 		require.NotNil(t, resp)
 
 		var count int
-		err = env.DB.QueryRow(`SELECT COUNT(*) FROM events;`).Scan(&count)
+		err = db.QueryRow(`SELECT COUNT(*) FROM events;`).Scan(&count)
 		require.NoError(t, err)
 		assert.Equal(t, 21, count)
 	})

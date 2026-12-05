@@ -22,11 +22,26 @@ import (
 )
 
 type MockRepository struct {
-	MockGetEventByID func(ctx context.Context, eventID uuid.UUID) (models.Event, error)
-	MockGetEvents    func(ctx context.Context, page int32, pageSize int32, searchQuery string) ([]models.Event, int32, error)
-	MockCreateEvent  func(ctx context.Context, event *models.Event, ownerID uuid.UUID) (models.Event, error)
-	MockUpdateEvent  func(ctx context.Context, eventID uuid.UUID, patch *models.EventPatch, expectedVersion int64, actorID uuid.UUID, isAdmin bool) (models.Event, error)
-	MockDeleteEvent  func(ctx context.Context, eventID uuid.UUID, expectedVersion int64, actorID uuid.UUID, isAdmin bool) error
+	MockGetEventByID    func(ctx context.Context, eventID uuid.UUID) (models.Event, error)
+	MockGetEvents       func(ctx context.Context, page int32, pageSize int32, searchQuery string) ([]models.Event, int32, error)
+	MockCreateEvent     func(ctx context.Context, event *models.Event, ownerID uuid.UUID) (models.Event, error)
+	MockUpdateEvent     func(ctx context.Context, eventID uuid.UUID, patch *models.EventPatch, expectedVersion int64, actorID uuid.UUID, isAdmin bool) (models.Event, error)
+	MockDeleteEvent     func(ctx context.Context, eventID uuid.UUID, expectedVersion int64, actorID uuid.UUID, isAdmin bool) error
+	MockPublishEvent    func(ctx context.Context, eventID uuid.UUID, expectedVersion int64, actorID uuid.UUID, isAdmin bool) (int64, error)
+	MockGetManagedEvent func(context.Context, uuid.UUID, uuid.UUID, bool) (models.Event, error)
+	MockCancelEvent     func(context.Context, uuid.UUID, int64, uuid.UUID, bool) (int64, error)
+}
+
+func (m *MockRepository) GetManagedEvent(ctx context.Context, eventID, actorID uuid.UUID, isAdmin bool) (models.Event, error) {
+	return m.MockGetManagedEvent(ctx, eventID, actorID, isAdmin)
+}
+
+func (m *MockRepository) CancelEvent(ctx context.Context, eventID uuid.UUID, expectedVersion int64, actorID uuid.UUID, isAdmin bool) (int64, error) {
+	return m.MockCancelEvent(ctx, eventID, expectedVersion, actorID, isAdmin)
+}
+
+func (m *MockRepository) PublishEvent(ctx context.Context, eventID uuid.UUID, expectedVersion int64, actorID uuid.UUID, isAdmin bool) (int64, error) {
+	return m.MockPublishEvent(ctx, eventID, expectedVersion, actorID, isAdmin)
 }
 
 func (m *MockRepository) GetEventByID(ctx context.Context, eventID uuid.UUID) (models.Event, error) {
@@ -43,6 +58,59 @@ func (m *MockRepository) UpdateEvent(ctx context.Context, eventID uuid.UUID, pat
 }
 func (m *MockRepository) DeleteEvent(ctx context.Context, eventID uuid.UUID, expectedVersion int64, actorID uuid.UUID, isAdmin bool) error {
 	return m.MockDeleteEvent(ctx, eventID, expectedVersion, actorID, isAdmin)
+}
+
+func TestCatalogManager_PublishEvent(t *testing.T) {
+	eventID, actorID := uuid.New(), uuid.New()
+	for _, tc := range []struct {
+		name      string
+		role      string
+		eventID   string
+		version   int64
+		repoError error
+		wantCall  bool
+		wantCode  codes.Code
+	}{
+		{name: "Owner publishes", role: "organizer", eventID: eventID.String(), version: 1, wantCall: true, wantCode: codes.OK},
+		{name: "Admin publishes", role: "admin", eventID: eventID.String(), version: 1, wantCall: true, wantCode: codes.OK},
+		{name: "Missing identity", eventID: eventID.String(), version: 1, wantCode: codes.Unauthenticated},
+		{name: "Buyer cannot publish", role: "user", eventID: eventID.String(), version: 1, wantCode: codes.PermissionDenied},
+		{name: "Invalid event ID", role: "admin", eventID: "invalid", version: 1, wantCode: codes.InvalidArgument},
+		{name: "Invalid version", role: "admin", eventID: eventID.String(), version: 0, wantCode: codes.InvalidArgument},
+		{name: "Missing event", role: "organizer", eventID: eventID.String(), version: 1, repoError: sql.ErrNoRows, wantCall: true, wantCode: codes.NotFound},
+		{name: "Stale version", role: "organizer", eventID: eventID.String(), version: 1, repoError: repository.ErrEventVersionConflict, wantCall: true, wantCode: codes.Aborted},
+		{name: "Cannot publish", role: "organizer", eventID: eventID.String(), version: 1, repoError: repository.ErrEventNotPublishable, wantCall: true, wantCode: codes.FailedPrecondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			repo := &MockRepository{
+				MockPublishEvent: func(_ context.Context, id uuid.UUID, version int64, actor uuid.UUID, isAdmin bool) (int64, error) {
+					called = true
+					assert.Equal(t, eventID, id)
+					assert.Equal(t, tc.version, version)
+					assert.Equal(t, actorID, actor)
+					assert.Equal(t, tc.role == "admin", isAdmin)
+					return version + 1, tc.repoError
+				},
+			}
+			manager := catalog.NewCatalogManager(repo, slog.New(slog.DiscardHandler))
+			ctx := t.Context()
+			if tc.role != "" {
+				ctx = catalogctx.WithUserIDAndRole(ctx, actorID, tc.role)
+			}
+			resp, err := manager.PublishEvent(ctx, &pb.PublishEventRequest{
+				EventId: tc.eventID, ExpectedVersion: tc.version,
+			})
+			assert.Equal(t, tc.wantCall, called)
+			require.Equal(t, tc.wantCode, status.Code(err))
+			if tc.wantCode == codes.OK {
+				require.NotNil(t, resp)
+				assert.Equal(t, tc.version+1, resp.GetVersion())
+			} else {
+				assert.Nil(t, resp)
+			}
+		})
+	}
 }
 
 func TestCatalogManager_GetEvent_InvalidEventID(t *testing.T) {
@@ -188,8 +256,8 @@ func TestCatalogManager_GetEvent_Success(t *testing.T) {
 	assert.Equal(t, "Best rock concert of the year", resp.Event.Description)
 	assert.Equal(t, "Wembley Stadium", resp.Event.Venue)
 	assert.Equal(t, expectedDate.Format(time.RFC3339), resp.Event.EventDate)
-	assert.Equal(t, int32(10000), resp.Event.TotalSeats)
-	assert.Equal(t, int32(9500), resp.Event.AvailableSeats)
+	assert.Equal(t, int64(10000), resp.Event.TotalSeats)
+	assert.Equal(t, int64(9500), resp.Event.AvailableSeats)
 	assert.Equal(t, int64(15050), resp.Event.PriceMinor)
 }
 
@@ -422,8 +490,8 @@ func TestCatalogManager_ListEvents_Success(t *testing.T) {
 	assert.Equal(t, "Description 1", resp.Events[0].Description)
 	assert.Equal(t, "Venue 1", resp.Events[0].Venue)
 	assert.Equal(t, eventDate.Format(time.RFC3339), resp.Events[0].EventDate)
-	assert.Equal(t, int32(1000), resp.Events[0].TotalSeats)
-	assert.Equal(t, int32(900), resp.Events[0].AvailableSeats)
+	assert.Equal(t, int64(1000), resp.Events[0].TotalSeats)
+	assert.Equal(t, int64(900), resp.Events[0].AvailableSeats)
 	assert.Equal(t, int64(10000), resp.Events[0].PriceMinor)
 
 	assert.Equal(t, eventID2.String(), resp.Events[1].Id)
@@ -813,8 +881,8 @@ func TestCatalogManager_CreateEvent_Success(t *testing.T) {
 			assert.Equal(t, "Amazing show", event.Description)
 			assert.Equal(t, "London Arena", event.Venue)
 			assert.Equal(t, eventDate, event.EventDate)
-			assert.Equal(t, int32(5000), event.TotalSeats)
-			assert.Equal(t, int32(5000), event.AvailableSeats)
+			assert.Equal(t, int64(5000), event.TotalSeats)
+			assert.Equal(t, int64(5000), event.AvailableSeats)
 			assert.Equal(t, int64(25000), event.PriceMinor)
 
 			return models.Event{
@@ -856,8 +924,8 @@ func TestCatalogManager_CreateEvent_Success(t *testing.T) {
 	assert.Equal(t, "Amazing show", resp.Event.Description)
 	assert.Equal(t, "London Arena", resp.Event.Venue)
 	assert.Equal(t, eventDate.Format(time.RFC3339), resp.Event.EventDate)
-	assert.Equal(t, int32(5000), resp.Event.TotalSeats)
-	assert.Equal(t, int32(5000), resp.Event.AvailableSeats)
+	assert.Equal(t, int64(5000), resp.Event.TotalSeats)
+	assert.Equal(t, int64(5000), resp.Event.AvailableSeats)
 	assert.Equal(t, int64(25000), resp.Event.PriceMinor)
 }
 
@@ -878,7 +946,7 @@ func TestCatalogManager_UpdateEvent_InvalidDates(t *testing.T) {
 		TotalSeats:  12,
 		PriceMinor:  6600,
 		UpdateMask: &fieldmaskpb.FieldMask{
-			Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+			Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 		},
 	}
 
@@ -933,7 +1001,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  12,
 			PriceMinor:  6600,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -955,7 +1023,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  12,
 			PriceMinor:  6600,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -977,7 +1045,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  12,
 			PriceMinor:  0,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -999,7 +1067,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  12,
 			PriceMinor:  0,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -1021,7 +1089,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  12,
 			PriceMinor:  -1210,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -1033,17 +1101,12 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 		assert.Equal(t, "price_minor must be positive", st.Message())
 	})
 
-	t.Run("NegativeTotalSeats", func(t *testing.T) {
+	t.Run("Cannot change capacity in Catalog", func(t *testing.T) {
 		req := &pb.UpdateEventRequest{ExpectedVersion: 1,
-			EventId:     eventID.String(),
-			Title:       "Welcome back",
-			Description: "something strange",
-			Venue:       "London",
-			EventDate:   "2035-06-29T15:30:45.123Z",
-			TotalSeats:  -13,
-			PriceMinor:  5500,
+			EventId:    eventID.String(),
+			TotalSeats: 13,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"total_seats"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -1052,7 +1115,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 		st, ok := status.FromError(err)
 		require.True(t, ok)
 		assert.Equal(t, codes.InvalidArgument, st.Code())
-		assert.Equal(t, "totalSeats cannot be negative", st.Message())
+		assert.Equal(t, "use AddEventSeats to increase event capacity", st.Message())
 	})
 
 	t.Run("DateInThePast", func(t *testing.T) {
@@ -1065,7 +1128,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  66,
 			PriceMinor:  5500,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -1087,7 +1150,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  66,
 			PriceMinor:  5500,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -1109,7 +1172,7 @@ func TestCatalogManager_UpdateEvent(t *testing.T) {
 			TotalSeats:  66,
 			PriceMinor:  5500,
 			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+				Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 			},
 		}
 		resp, err := manager.UpdateEvent(ctxReq, req)
@@ -1140,7 +1203,7 @@ func TestCatalogManager_UpdateEvent_DBNoRowsError(t *testing.T) {
 		TotalSeats:  66,
 		PriceMinor:  5500,
 		UpdateMask: &fieldmaskpb.FieldMask{
-			Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+			Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 		},
 	}
 
@@ -1173,7 +1236,7 @@ func TestCatalogManager_UpdateEvent_DBError(t *testing.T) {
 		TotalSeats:  66,
 		PriceMinor:  5500,
 		UpdateMask: &fieldmaskpb.FieldMask{
-			Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+			Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 		},
 	}
 
@@ -1199,7 +1262,7 @@ func TestCatalogManager_UpdateEvent_Success(t *testing.T) {
 			assert.Equal(t, "Updated description", *patch.Description)
 			assert.Equal(t, "New Venue", *patch.Venue)
 			assert.Equal(t, eventDate, *patch.EventDate)
-			assert.Equal(t, int32(3000), *patch.TotalSeats)
+			assert.Nil(t, patch.TotalSeats)
 			assert.Equal(t, int64(18000), *patch.PriceMinor)
 			return models.Event{
 				ID:             eventID,
@@ -1207,7 +1270,7 @@ func TestCatalogManager_UpdateEvent_Success(t *testing.T) {
 				Description:    *patch.Description,
 				Venue:          *patch.Venue,
 				EventDate:      *patch.EventDate,
-				TotalSeats:     *patch.TotalSeats,
+				TotalSeats:     3000,
 				AvailableSeats: 2500,
 				PriceMinor:     *patch.PriceMinor,
 				CreatedAt:      now.Add(-48 * time.Hour),
@@ -1228,7 +1291,7 @@ func TestCatalogManager_UpdateEvent_Success(t *testing.T) {
 		TotalSeats:  3000,
 		PriceMinor:  18000,
 		UpdateMask: &fieldmaskpb.FieldMask{
-			Paths: []string{"title", "description", "venue", "event_date", "total_seats", "price_minor"},
+			Paths: []string{"title", "description", "venue", "event_date", "price_minor"},
 		},
 	}
 
@@ -1242,8 +1305,8 @@ func TestCatalogManager_UpdateEvent_Success(t *testing.T) {
 	assert.Equal(t, "Updated description", resp.Event.Description)
 	assert.Equal(t, "New Venue", resp.Event.Venue)
 	assert.Equal(t, eventDate.Format(time.RFC3339), resp.Event.EventDate)
-	assert.Equal(t, int32(3000), resp.Event.TotalSeats)
-	assert.Equal(t, int32(2500), resp.Event.AvailableSeats)
+	assert.Equal(t, int64(3000), resp.Event.TotalSeats)
+	assert.Equal(t, int64(2500), resp.Event.AvailableSeats)
 	assert.Equal(t, int64(18000), resp.Event.PriceMinor)
 }
 
@@ -1256,7 +1319,7 @@ func TestCatalogManager_UpdateEvent_WithFieldMask_PartialUpdate(t *testing.T) {
 			assert.Equal(t, "New Title Only", *patch.Title)
 			assert.Nil(t, patch.Description)
 			assert.Nil(t, patch.Venue)
-			assert.Equal(t, int32(2000), *patch.TotalSeats)
+			assert.Nil(t, patch.TotalSeats)
 			assert.Nil(t, patch.PriceMinor)
 			return models.Event{
 				ID:             eventID,
@@ -1264,7 +1327,7 @@ func TestCatalogManager_UpdateEvent_WithFieldMask_PartialUpdate(t *testing.T) {
 				Description:    "Old Description",
 				Venue:          "Old Venue",
 				EventDate:      time.Date(2029, 1, 1, 20, 0, 0, 0, time.UTC),
-				TotalSeats:     *patch.TotalSeats,
+				TotalSeats:     2000,
 				AvailableSeats: 900,
 				PriceMinor:     10000,
 				CreatedAt:      now.Add(-48 * time.Hour),
@@ -1281,7 +1344,7 @@ func TestCatalogManager_UpdateEvent_WithFieldMask_PartialUpdate(t *testing.T) {
 		Title:      "New Title Only",
 		TotalSeats: 2000,
 		UpdateMask: &fieldmaskpb.FieldMask{
-			Paths: []string{"title", "total_seats"},
+			Paths: []string{"title"},
 		},
 	}
 
@@ -1292,7 +1355,7 @@ func TestCatalogManager_UpdateEvent_WithFieldMask_PartialUpdate(t *testing.T) {
 	assert.Equal(t, "New Title Only", resp.Event.Title)
 	assert.Equal(t, "Old Description", resp.Event.Description)
 	assert.Equal(t, "Old Venue", resp.Event.Venue)
-	assert.Equal(t, int32(2000), resp.Event.TotalSeats)
+	assert.Equal(t, int64(2000), resp.Event.TotalSeats)
 	assert.Equal(t, int64(10000), resp.Event.PriceMinor)
 }
 

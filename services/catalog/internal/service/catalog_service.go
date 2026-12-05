@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"eventix/pkg/eventlimits"
 	"eventix/proto/catalog/pb"
 	"eventix/services/catalog/internal/catalogctx"
 	"eventix/services/catalog/internal/models"
@@ -80,6 +81,8 @@ func (m *CatalogManager) GetEvent(ctx context.Context, req *pb.GetEventRequest) 
 		PriceMinor:     event.PriceMinor,
 		Currency:       event.Currency,
 		Version:        event.Version,
+		InventoryReady: event.InventoryVersion > 0,
+		Status:         event.Status,
 	}
 
 	m.logger.Info("GetEvent successful", "event_id", req.EventId)
@@ -113,6 +116,7 @@ func (m *CatalogManager) ListEvents(ctx context.Context, req *pb.ListEventsReque
 			PriceMinor:     val.PriceMinor,
 			Currency:       val.Currency,
 			Version:        val.Version,
+			InventoryReady: val.InventoryVersion > 0,
 		}
 	}
 
@@ -130,19 +134,24 @@ var adminRoles = map[string]struct{}{
 	"organizer": {},
 }
 
+func catalogActor(ctx context.Context) (uuid.UUID, bool, error) {
+	userID, userOK := catalogctx.UserID(ctx)
+	role, roleOK := catalogctx.UserRole(ctx)
+	if !userOK || !roleOK {
+		return uuid.Nil, false, status.Error(codes.Unauthenticated, "authentication required")
+	}
+	if _, ok := adminRoles[role]; !ok {
+		return uuid.Nil, false, status.Error(codes.PermissionDenied, "method is not allowed")
+	}
+	return userID, role == "admin", nil
+}
+
 func (m *CatalogManager) CreateEvent(ctx context.Context, req *pb.CreateEventRequest) (*pb.CreateEventResponse, error) {
 	m.logger.Info("CreateEvent attempt", "title", req.Title, "description", req.Description)
 
-	userID, ok1 := catalogctx.UserID(ctx)
-	role, ok2 := catalogctx.UserRole(ctx)
-	if !ok1 || !ok2 {
-		m.logger.Warn("Unauthenticated", "user_id", userID.String(), "role", role)
-		return nil, status.Error(codes.Unauthenticated, "authentication required")
-	}
-
-	if _, ok := adminRoles[role]; !ok {
-		m.logger.Warn("Not allow method", "user_id", userID.String(), "role", role)
-		return nil, status.Error(codes.PermissionDenied, "method is not allowed")
+	actorID, _, err := catalogActor(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	eventDate, err := time.Parse(time.RFC3339, req.EventDate)
@@ -161,7 +170,7 @@ func (m *CatalogManager) CreateEvent(ctx context.Context, req *pb.CreateEventReq
 		m.logger.Warn("CreateEvent failed: price cannot be negative", "title", req.Title, "description", req.Description)
 		return nil, status.Error(codes.InvalidArgument, "price_minor must be positive")
 	}
-	if req.TotalSeats < 0 {
+	if req.TotalSeats < 0 || req.TotalSeats > eventlimits.MaxSeatsPerEvent {
 		m.logger.Warn("CreateEvent failed: totalSeats cannot be negative", "title", req.Title, "description", req.Description)
 		return nil, status.Error(codes.InvalidArgument, "totalSeats cannot be negative")
 	}
@@ -185,7 +194,7 @@ func (m *CatalogManager) CreateEvent(ctx context.Context, req *pb.CreateEventReq
 		Currency:       req.Currency,
 	}
 
-	createdEvent, err := m.repo.CreateEvent(ctx, event, userID)
+	createdEvent, err := m.repo.CreateEvent(ctx, event, actorID)
 	if err != nil {
 		if errors.Is(err, repository.ErrEventTitleTaken) {
 			m.logger.Warn("CreateEvent failed: event already exists", "title", req.Title, "description", req.Description)
@@ -207,6 +216,7 @@ func (m *CatalogManager) CreateEvent(ctx context.Context, req *pb.CreateEventReq
 		PriceMinor:     createdEvent.PriceMinor,
 		Currency:       createdEvent.Currency,
 		Version:        createdEvent.Version,
+		InventoryReady: createdEvent.InventoryVersion > 0,
 	}
 
 	m.logger.Info("CreateEvent successful", "event_id", createdEvent.ID.String())
@@ -216,16 +226,9 @@ func (m *CatalogManager) CreateEvent(ctx context.Context, req *pb.CreateEventReq
 func (m *CatalogManager) UpdateEvent(ctx context.Context, req *pb.UpdateEventRequest) (*pb.UpdateEventResponse, error) {
 	m.logger.Info("UpdateEvent attempt", "event_id", req.EventId)
 
-	userID, ok1 := catalogctx.UserID(ctx)
-	role, ok2 := catalogctx.UserRole(ctx)
-	if !ok1 || !ok2 {
-		m.logger.Warn("Unauthenticated", "user_id", userID.String(), "role", role)
-		return nil, status.Error(codes.Unauthenticated, "authentication required")
-	}
-
-	if _, ok := adminRoles[role]; !ok {
-		m.logger.Warn("Not allow method", "user_id", userID.String(), "role", role)
-		return nil, status.Error(codes.PermissionDenied, "method is not allowed")
+	actorID, isAdmin, err := catalogActor(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	eventUUID, err := uuid.Parse(req.EventId)
@@ -272,11 +275,7 @@ func (m *CatalogManager) UpdateEvent(ctx context.Context, req *pb.UpdateEventReq
 
 			patch.EventDate = &eventDate
 		case "total_seats":
-			if req.TotalSeats < 0 {
-				return nil, status.Error(codes.InvalidArgument, "totalSeats cannot be negative")
-			}
-
-			patch.TotalSeats = &req.TotalSeats
+			return nil, status.Error(codes.InvalidArgument, "use AddEventSeats to increase event capacity")
 		case "price_minor":
 			if req.PriceMinor <= 0 {
 				return nil, status.Error(codes.InvalidArgument, "price_minor must be positive")
@@ -294,7 +293,7 @@ func (m *CatalogManager) UpdateEvent(ctx context.Context, req *pb.UpdateEventReq
 		}
 	}
 
-	updatedEvent, err := m.repo.UpdateEvent(ctx, eventUUID, &patch, req.ExpectedVersion, userID, role == "admin")
+	updatedEvent, err := m.repo.UpdateEvent(ctx, eventUUID, &patch, req.ExpectedVersion, actorID, isAdmin)
 	switch {
 	case errors.Is(err, repository.ErrEventTitleTaken):
 		return nil, status.Error(codes.AlreadyExists, "event title already exists")
@@ -304,8 +303,6 @@ func (m *CatalogManager) UpdateEvent(ctx context.Context, req *pb.UpdateEventReq
 		return nil, status.Error(codes.Aborted, "event was changed, reload and retry")
 	case errors.Is(err, repository.ErrEventNotEditable):
 		return nil, status.Error(codes.FailedPrecondition, "event is not editable")
-	case errors.Is(err, repository.ErrCapacityBelowOccupied):
-		return nil, status.Error(codes.FailedPrecondition, "capacity cannot be below occupied seats")
 	case err != nil:
 		m.logger.ErrorContext(ctx, "UpdateEvent failed", "event_id", req.EventId, "error", err)
 		return nil, status.Error(codes.Internal, "internal server error")
@@ -322,6 +319,7 @@ func (m *CatalogManager) UpdateEvent(ctx context.Context, req *pb.UpdateEventReq
 		PriceMinor:     updatedEvent.PriceMinor,
 		Currency:       updatedEvent.Currency,
 		Version:        updatedEvent.Version,
+		InventoryReady: updatedEvent.InventoryVersion > 0,
 	}
 
 	m.logger.Info("UpdateEvent successful", "event_id", req.EventId)
@@ -331,17 +329,7 @@ func (m *CatalogManager) UpdateEvent(ctx context.Context, req *pb.UpdateEventReq
 func (m *CatalogManager) DeleteEvent(ctx context.Context, req *pb.DeleteEventRequest) (*pb.DeleteEventResponse, error) {
 	m.logger.Info("DeleteEvent attempt", "event_id", req.EventId)
 
-	userID, ok1 := catalogctx.UserID(ctx)
-	role, ok2 := catalogctx.UserRole(ctx)
-	if !ok1 || !ok2 {
-		m.logger.Warn("Unauthenticated", "user_id", userID.String(), "role", role)
-		return nil, status.Error(codes.Unauthenticated, "authentication required")
-	}
-
-	if _, ok := adminRoles[role]; !ok {
-		m.logger.Warn("Not allow method", "user_id", userID.String(), "role", role)
-		return nil, status.Error(codes.PermissionDenied, "method is not allowed")
-	}
+	actorID, isAdmin, err := catalogActor(ctx)
 
 	id, err := uuid.Parse(req.EventId)
 	if err != nil {
@@ -353,7 +341,7 @@ func (m *CatalogManager) DeleteEvent(ctx context.Context, req *pb.DeleteEventReq
 		return nil, status.Error(codes.InvalidArgument, "expected_version must be positive")
 	}
 
-	err = m.repo.DeleteEvent(ctx, id, req.ExpectedVersion, userID, role == "admin")
+	err = m.repo.DeleteEvent(ctx, id, req.ExpectedVersion, actorID, isAdmin)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, status.Error(codes.NotFound, "event not found")
@@ -368,4 +356,95 @@ func (m *CatalogManager) DeleteEvent(ctx context.Context, req *pb.DeleteEventReq
 
 	m.logger.Info("DeleteEvent successful", "event_id", req.EventId)
 	return &pb.DeleteEventResponse{Success: true}, nil
+}
+
+func (m *CatalogManager) PublishEvent(ctx context.Context, req *pb.PublishEventRequest) (*pb.PublishEventResponse, error) {
+	actorID, isAdmin, err := catalogActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	eventID, err := uuid.Parse(req.GetEventId())
+	if err != nil || eventID == uuid.Nil || req.GetExpectedVersion() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "invalid event id or version")
+	}
+
+	version, err := m.repo.PublishEvent(ctx, eventID, req.GetExpectedVersion(), actorID, isAdmin)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, status.Error(codes.NotFound, "event not found")
+	case errors.Is(err, repository.ErrEventVersionConflict):
+		return nil, status.Error(codes.Aborted, "event was changed, reload and retry")
+	case errors.Is(err, repository.ErrEventNotPublishable):
+		return nil, status.Error(codes.FailedPrecondition, "event cannot be published")
+	case err != nil:
+		m.logger.ErrorContext(ctx, "PublishEvent failed", "event_id", eventID, "error", err)
+		return nil, status.Error(codes.Internal, "failed to publish event")
+	}
+
+	return &pb.PublishEventResponse{Version: version}, nil
+}
+
+func (m *CatalogManager) GetManagedEvent(ctx context.Context, req *pb.GetEventRequest) (*pb.GetEventResponse, error) {
+	actorID, isAdmin, err := catalogActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	eventID, err := uuid.Parse(req.GetEventId())
+	if err != nil || eventID == uuid.Nil {
+		return nil, status.Error(codes.InvalidArgument, "invalid event id")
+	}
+
+	event, err := m.repo.GetManagedEvent(ctx, eventID, actorID, isAdmin)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, status.Error(codes.NotFound, "event not found")
+	case err != nil:
+		m.logger.ErrorContext(ctx, "GetManagedEvent failed", "event_id", eventID, "error", err)
+		return nil, status.Error(codes.Internal, "failed to get event")
+	}
+
+	pbEvent := &pb.Event{
+		Id:             event.ID.String(),
+		Title:          event.Title,
+		Description:    event.Description,
+		Venue:          event.Venue,
+		EventDate:      event.EventDate.Format(time.RFC3339),
+		TotalSeats:     event.TotalSeats,
+		AvailableSeats: event.AvailableSeats,
+		PriceMinor:     event.PriceMinor,
+		Currency:       event.Currency,
+		Version:        event.Version,
+		InventoryReady: event.InventoryVersion > 0,
+		Status:         event.Status,
+	}
+
+	return &pb.GetEventResponse{Event: pbEvent}, nil
+}
+
+func (m *CatalogManager) CancelEvent(ctx context.Context, req *pb.CancelEventRequest) (*pb.CancelEventResponse, error) {
+	actorID, isAdmin, err := catalogActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	eventID, err := uuid.Parse(req.GetEventId())
+	if err != nil || eventID == uuid.Nil || req.GetExpectedVersion() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "invalid event id or version")
+	}
+
+	version, err := m.repo.CancelEvent(ctx, eventID, req.GetExpectedVersion(), actorID, isAdmin)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, status.Error(codes.NotFound, "event not found")
+	case errors.Is(err, repository.ErrEventVersionConflict):
+		return nil, status.Error(codes.Aborted, "event was changed, reload and retry")
+	case errors.Is(err, repository.ErrEventNotCancellable):
+		return nil, status.Error(codes.FailedPrecondition, "event cannot be cancelled")
+	case err != nil:
+		m.logger.ErrorContext(ctx, "CancelEvent failed", "event_id", eventID, "error", err)
+		return nil, status.Error(codes.Internal, "failed to cancel event")
+	}
+	return &pb.CancelEventResponse{Version: version}, nil
 }

@@ -2,7 +2,10 @@ package tests
 
 import (
 	"context"
-	jwtTokens "eventix/pkg/jwt"
+	"database/sql"
+	"errors"
+	"eventix/pkg/helpers"
+	"eventix/pkg/session"
 	"eventix/proto/catalog/pb"
 	"eventix/services/catalog/internal/catalogctx"
 	"eventix/services/catalog/internal/interceptor"
@@ -19,7 +22,7 @@ import (
 )
 
 func TestAuthInterceptor_AllowsPublicReads(t *testing.T) {
-	check := interceptor.AuthInterceptor("test-secret")
+	check := interceptor.AuthInterceptor("test-secret", nil, nil)
 
 	testCases := []struct {
 		name   string
@@ -49,7 +52,6 @@ func TestAuthInterceptor_AllowsPublicReads(t *testing.T) {
 
 func TestAuthInterceptor_PassesVerifiedIdentityToMutation(t *testing.T) {
 	secret := "test-secret"
-	check := interceptor.AuthInterceptor(secret)
 	userID := uuid.New()
 
 	testCases := []struct {
@@ -60,12 +62,20 @@ func TestAuthInterceptor_PassesVerifiedIdentityToMutation(t *testing.T) {
 		{"CreateEvent as organizer", pb.CatalogService_CreateEvent_FullMethodName, "organizer"},
 		{"UpdateEvent as user", pb.CatalogService_UpdateEvent_FullMethodName, "user"},
 		{"DeleteEvent as admin", pb.CatalogService_DeleteEvent_FullMethodName, "admin"},
+		{"PublishEvent as organizer", pb.CatalogService_PublishEvent_FullMethodName, "organizer"},
+		{"GetManagedEvent as organizer", pb.CatalogService_GetManagedEvent_FullMethodName, "organizer"},
+		{"CancelEvent as admin", pb.CatalogService_CancelEvent_FullMethodName, "admin"},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			token, err := jwtTokens.CreateAccessToken(userID, "test@example.com", tc.role, secret, time.Minute)
-			require.NoError(t, err)
+			token := helpers.IssueTestTokens(t, userID, "test@example.com", "admin", secret, time.Minute, time.Hour).Access
+			check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error {
+				return nil
+			}), func(_ context.Context, id uuid.UUID) (string, error) {
+				assert.Equal(t, userID, id)
+				return tc.role, nil
+			})
 
 			md := metadata.Pairs("authorization", "Bearer "+token, "x-user-id", uuid.NewString(), "x-user-role", "other-role")
 			ctx := metadata.NewIncomingContext(context.Background(), md)
@@ -88,13 +98,11 @@ func TestAuthInterceptor_PassesVerifiedIdentityToMutation(t *testing.T) {
 
 func TestAuthInterceptor_DeniesMutationWithoutValidAccessToken(t *testing.T) {
 	secret := "test-secret"
-	check := interceptor.AuthInterceptor(secret)
+	check := interceptor.AuthInterceptor(secret, nil, nil)
 	userID := uuid.New()
 
-	expired, err := jwtTokens.CreateAccessToken(userID, "test@example.com", "admin", secret, -time.Minute)
-	require.NoError(t, err)
-	refresh, err := jwtTokens.CreateRefreshToken(userID, uuid.NewString(), secret, time.Minute)
-	require.NoError(t, err)
+	expired := helpers.IssueTestTokens(t, userID, "test@example.com", "admin", secret, -time.Minute, time.Hour).Access
+	refresh := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, time.Minute, time.Minute).Refresh
 
 	testCases := []struct {
 		name string
@@ -114,21 +122,26 @@ func TestAuthInterceptor_DeniesMutationWithoutValidAccessToken(t *testing.T) {
 			if tc.md != nil {
 				ctx = metadata.NewIncomingContext(ctx, tc.md)
 			}
-			info := &grpc.UnaryServerInfo{FullMethod: pb.CatalogService_CreateEvent_FullMethodName}
-
-			resp, err := check(ctx, nil, info, func(context.Context, any) (any, error) {
-				t.Fatal("handler should not be called")
-				return nil, nil
-			})
-			require.Error(t, err)
-			assert.Nil(t, resp)
-			assert.Equal(t, codes.Unauthenticated, status.Code(err))
+			for _, method := range []string{
+				pb.CatalogService_CreateEvent_FullMethodName,
+				pb.CatalogService_PublishEvent_FullMethodName,
+				pb.CatalogService_GetManagedEvent_FullMethodName,
+				pb.CatalogService_CancelEvent_FullMethodName,
+			} {
+				resp, err := check(ctx, nil, &grpc.UnaryServerInfo{FullMethod: method}, func(context.Context, any) (any, error) {
+					t.Fatalf("handler for %s should not be called", method)
+					return nil, nil
+				})
+				require.Error(t, err)
+				assert.Nil(t, resp)
+				assert.Equal(t, codes.Unauthenticated, status.Code(err), method)
+			}
 		})
 	}
 }
 
 func TestAuthInterceptor_DeniesUnknownMethod(t *testing.T) {
-	check := interceptor.AuthInterceptor("test-secret")
+	check := interceptor.AuthInterceptor("test-secret", nil, nil)
 	info := &grpc.UnaryServerInfo{FullMethod: "/catalog.CatalogService/Unknown"}
 
 	resp, err := check(context.Background(), nil, info, func(context.Context, any) (any, error) {
@@ -138,4 +151,63 @@ func TestAuthInterceptor_DeniesUnknownMethod(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
+func TestAuthInterceptor_SessionUnavailableOrRevoked(t *testing.T) {
+	const secret = "test-secret"
+	userID := uuid.New()
+	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "organizer", secret, time.Minute, time.Hour)
+	for _, tc := range []struct {
+		name string
+		err  error
+		code codes.Code
+	}{
+		{"Revoked", session.ErrInactive, codes.Unauthenticated},
+		{"RedisUnavailable", errors.New("Redis offline"), codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(_ context.Context, owner, sid uuid.UUID) error {
+				assert.Equal(t, userID, owner)
+				assert.Equal(t, tokens.SessionID, sid)
+				return tc.err
+			}), nil)
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+tokens.Access))
+			resp, err := check(ctx, nil, &grpc.UnaryServerInfo{FullMethod: pb.CatalogService_PublishEvent_FullMethodName}, func(context.Context, any) (any, error) {
+				t.Fatal("handler ran without an active session")
+				return nil, nil
+			})
+			assert.Nil(t, resp)
+			assert.Equal(t, tc.code, status.Code(err))
+		})
+	}
+}
+
+func TestAuthInterceptor_RejectsRequestWhenRoleCannotBeLoaded(t *testing.T) {
+	const secret = "test-secret"
+	userID := uuid.New()
+	token := helpers.IssueTestTokens(t, userID, "test@example.com", "admin", secret, time.Minute, time.Hour).Access
+	for _, tc := range []struct {
+		name string
+		err  error
+		code codes.Code
+	}{
+		{"Missing account", sql.ErrNoRows, codes.Unauthenticated},
+		{"Database unavailable", errors.New("database offline"), codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error {
+				return nil
+			}), func(_ context.Context, id uuid.UUID) (string, error) {
+				require.Equal(t, userID, id)
+				return "", tc.err
+			})
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+token))
+			resp, err := check(ctx, nil, &grpc.UnaryServerInfo{FullMethod: pb.CatalogService_CreateEvent_FullMethodName}, func(context.Context, any) (any, error) {
+				t.Fatal("handler ran without an authoritative role")
+				return nil, nil
+			})
+			assert.Nil(t, resp)
+			assert.Equal(t, tc.code, status.Code(err))
+		})
+	}
 }
