@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"eventix/services/auth/internal/models"
 
@@ -17,9 +16,6 @@ type Repository interface {
 	CreateUser(ctx context.Context, email string, name string, role string, password []byte) (uuid.UUID, error)
 	GetUserByEmail(ctx context.Context, email string) (models.User, error)
 	GetUserByID(ctx context.Context, userID uuid.UUID) (models.User, error)
-	SaveRefreshToken(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error
-	IsRefreshTokenValid(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error)
-	RevokeRefreshToken(ctx context.Context, tokenID string, userID uuid.UUID) error
 }
 
 type PostgresStorage struct {
@@ -30,10 +26,7 @@ func NewPostgresStorage(db *sql.DB) *PostgresStorage {
 	return &PostgresStorage{db: db}
 }
 
-var (
-	ErrEmailTaken           = errors.New("email is already taken")
-	ErrRefreshTokenConflict = errors.New("refresh token already exists")
-)
+var ErrEmailTaken = errors.New("email is already taken")
 
 func (ps *PostgresStorage) CreateUser(ctx context.Context, email string, name string, role string, password []byte) (uuid.UUID, error) {
 	var id uuid.UUID
@@ -115,59 +108,4 @@ func (ps *PostgresStorage) GetUserByID(ctx context.Context, userID uuid.UUID) (m
 	}
 
 	return usr, nil
-}
-
-func (ps *PostgresStorage) SaveRefreshToken(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error {
-	expiresAt := time.Now().Add(tokenExpTime)
-	_, err := ps.db.ExecContext(
-		ctx,
-		`
-		INSERT INTO refresh_tokens(user_id, token_hash, expires_at) 
-		VALUES($1, $2, $3)
-		`,
-		userID,
-		tokenID,
-		expiresAt,
-	)
-
-	if err != nil {
-		var pqErr *pq.Error
-		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "refresh_tokens_token_hash_key" {
-			return fmt.Errorf("save refresh token: %w: %w", ErrRefreshTokenConflict, err)
-		}
-
-		return fmt.Errorf("db create error: %w", err)
-	}
-
-	return nil
-}
-
-func (ps *PostgresStorage) IsRefreshTokenValid(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error) {
-	var exists bool
-	err := ps.db.QueryRowContext(
-		ctx,
-		`SELECT EXISTS(
-			SELECT 1 FROM refresh_tokens 
-            WHERE token_hash = $1 
-            AND user_id = $2 
-            AND expires_at > NOW() 
-            AND revoked_at IS NULL
-		)`,
-		tokenID, userID,
-	).Scan(&exists)
-
-	return exists, err
-}
-
-func (ps *PostgresStorage) RevokeRefreshToken(ctx context.Context, tokenID string, userID uuid.UUID) error {
-	_, err := ps.db.ExecContext(ctx,
-		`
-		UPDATE refresh_tokens 
-        SET revoked_at = NOW() 
-        WHERE token_hash = $1 AND user_id = $2
-		 `,
-		tokenID, userID,
-	)
-
-	return err
 }

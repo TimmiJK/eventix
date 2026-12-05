@@ -14,9 +14,3 @@ type User struct {
 	Password  []byte
 	CreatedAt time.Time
 }
-
-type AuthTokens struct {
-	AccessToken  string
-	RefreshToken string
-	ExpiresIn    int64
-}

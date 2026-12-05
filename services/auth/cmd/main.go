@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
-	"eventix/pkg/helpers"
+	"errors"
 	"eventix/pkg/postgres"
+	"eventix/pkg/servicehealth"
+	"eventix/pkg/session"
 	"eventix/proto/auth/pb"
 	intercaptor "eventix/services/auth/internal/interceptor"
 	storage "eventix/services/auth/internal/repository"
@@ -14,7 +16,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -26,120 +27,162 @@ import (
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
-type DB struct {
-	dbHost string
-	dbPort string
-	dbUser string
-	dbPass string
-	dbName string
+func main() {
+	if err := run(); err != nil {
+		log.Printf("Auth service stopped: %v", err)
+		os.Exit(1)
+	}
 }
 
-func main() {
-	rootDir := helpers.RepoRoot("env")
-	if err := godotenv.Load(filepath.Join(rootDir, ".env")); err != nil {
-		log.Println(" .env file not found, using environment variables")
+func run() error {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("load .env: %w", err)
 	}
-
-	logPath := os.Getenv("LOG_FILE_PATH_AUTH")
-	if logPath == "" {
-		authDir := helpers.RepoRoot("log")
-		logPath = authDir + "/logs/auth-service.log"
-	}
-
-	logWriter := &lumberjack.Logger{
-		Filename:   logPath,
-		MaxSize:    100,
-		MaxBackups: 3,
-		MaxAge:     28,
-		Compress:   true,
-	}
-	defer logWriter.Close()
-
-	dbParam := DB{}
-	dbParam.dbHost = os.Getenv("DB_HOST")
-	dbParam.dbPort = os.Getenv("DB_PORT")
-	dbParam.dbUser = os.Getenv("DB_USER")
-	dbParam.dbPass = os.Getenv("DB_PASSWORD")
-	dbParam.dbName = os.Getenv("DB_NAME")
 
 	jwtSecret := os.Getenv("JWT_SECRET")
 	grpcPort := os.Getenv("AUTH_GRPC_PORT")
+	redisURL := os.Getenv("REDIS_URL")
 
 	accessTokenExp := os.Getenv("JWT_ACCESS_TOKEN_EXPIRATION")
 	refreshTokenExp := os.Getenv("JWT_REFRESH_TOKEN_EXPIRATION")
 
-	logger := slog.New(slog.NewJSONHandler(logWriter, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
-	logger.Info("Starting Auth Service initialization...")
+	if grpcPort == "" || jwtSecret == "" || accessTokenExp == "" || refreshTokenExp == "" || redisURL == "" {
+		return errors.New("AUTH_GRPC_PORT, JWT_SECRET, JWT_ACCESS_TOKEN_EXPIRATION, JWT_REFRESH_TOKEN_EXPIRATION and REDIS_URL are required")
+	}
 
-	dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
-		dbParam.dbHost, dbParam.dbPort, dbParam.dbUser, dbParam.dbPass, dbParam.dbName)
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
+	if logPath := os.Getenv("LOG_FILE_PATH_AUTH"); logPath != "" {
+		logWriter := &lumberjack.Logger{
+			Filename:   logPath,
+			MaxSize:    100,
+			MaxBackups: 3,
+			MaxAge:     28,
+			Compress:   true,
+		}
+		defer func() { _ = logWriter.Close() }()
+
+		logger = slog.New(slog.NewJSONHandler(logWriter, nil))
+	}
+
+	serviceCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dsn := fmt.Sprintf(
+		"host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
+		os.Getenv("DB_HOST"),
+		os.Getenv("DB_PORT"),
+		os.Getenv("DB_USER"),
+		os.Getenv("DB_PASSWORD"),
+		os.Getenv("DB_NAME"),
+	)
 
 	db, err := postgres.NewPostgresDB(dsn)
 	if err != nil {
-		logger.Error("Failed to connect to database", "error", err)
+		return fmt.Errorf("open PostgreSQL: %w", err)
 	}
 	defer db.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := db.PingContext(ctx); err != nil {
-		logger.Error("Failed to ping database", "error", err)
-		os.Exit(1)
+	pingCtx, cancelPing := context.WithTimeout(serviceCtx, 5*time.Second)
+	err = db.PingContext(pingCtx)
+	cancelPing()
+	if err != nil {
+		return fmt.Errorf("ping PostgreSQL: %w", err)
 	}
-	logger.Info("Successfully connected to PostgreSQL")
 
 	accessExp, err := time.ParseDuration(accessTokenExp)
 	if err != nil {
-		logger.Error("Invalid ACCESS_TOKEN_EXPIRATION", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("Invalid ACCESS_TOKEN_EXPIRATION, parse error: %w", err)
 	}
 
 	refreshExp, err := time.ParseDuration(refreshTokenExp)
 	if err != nil {
-		logger.Error("Invalid REFRESH_TOKEN_EXPIRATION", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("Invalid REFRESH_TOKEN_EXPIRATION, parse error: %w", err)
+	}
+
+	if accessExp < time.Second || refreshExp <= accessExp {
+		return errors.New("access token TTL must be at least one second and shorter than refresh token TTL")
+	}
+
+	redisClient, err := session.OpenRedis(serviceCtx, redisURL)
+	if err != nil {
+		return fmt.Errorf("initialize session storage: %w", err)
+	}
+	defer func() { _ = redisClient.Close() }()
+
+	sessions := session.NewStore(redisClient)
+
+	checkCtx, cancelCheck := context.WithTimeout(serviceCtx, 3*time.Second)
+	err = sessions.Check(checkCtx)
+	cancelCheck()
+	if err != nil {
+		return fmt.Errorf("check session storage: %w", err)
+	}
+
+	listener, err := net.Listen("tcp", ":"+grpcPort)
+	if err != nil {
+		return fmt.Errorf("listen on Authentication gRPC port %s: %w", grpcPort, err)
 	}
 
 	repo := storage.NewPostgresStorage(db)
-	authManager := service.NewAuthManager(repo, logger, jwtSecret, accessExp, refreshExp)
+	authManager := service.NewAuthManager(repo, logger, jwtSecret, accessExp, refreshExp, sessions)
 
 	grpcServer := grpc.NewServer(
 		grpc.ChainUnaryInterceptor(
-			intercaptor.AuthInterceptor(jwtSecret),
+			intercaptor.AuthInterceptor(jwtSecret, sessions),
+			intercaptor.PasswordWorkLimit(4),
+			intercaptor.AuthRateLimit(redisClient),
 		),
 	)
 	pb.RegisterAuthServiceServer(grpcServer, authManager)
 
 	healthServer := health.NewServer()
 	grpc_health_v1.RegisterHealthServer(grpcServer, healthServer)
+	serviceName := pb.AuthService_ServiceDesc.ServiceName
+	healthServer.SetServingStatus("", grpc_health_v1.HealthCheckResponse_NOT_SERVING)
+	healthServer.SetServingStatus(serviceName, grpc_health_v1.HealthCheckResponse_NOT_SERVING)
 
-	healthServer.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
+	healthCtx, cancelHealth := context.WithCancel(serviceCtx)
+	healthDone := make(chan struct{})
+	go func() {
+		defer close(healthDone)
+		servicehealth.Watch(healthCtx, healthServer, serviceName,
+			db.PingContext,
+			func(ctx context.Context) error {
+				return redisClient.Ping(ctx).Err()
+			},
+		)
+	}()
+
+	defer func() {
+		cancelHealth()
+		<-healthDone
+	}()
 
 	reflection.Register(grpcServer)
 
-	lis, err := net.Listen("tcp", ":"+grpcPort)
-	if err != nil {
-		logger.Error("Failed to listen on port", "port", grpcPort, "error", err)
-		os.Exit(1)
-	}
-
-	logger.Info("Auth Service is running and ready to accept connections", "port", grpcPort)
-	log.Println("Auth Service is started")
+	serveErr := make(chan error, 1)
 	go func() {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-		<-sigCh
-
-		logger.Info("Shutting down gracefully...")
-		healthServer.SetServingStatus("", grpc_health_v1.HealthCheckResponse_NOT_SERVING)
-		grpcServer.GracefulStop()
-		logger.Info("Auth Service stopped")
+		serveErr <- grpcServer.Serve(listener)
 	}()
 
-	if err := grpcServer.Serve(lis); err != nil {
-		logger.Error("Failed to serve gRPC server", "error", err)
+	logger.Info("Auth service started", "grpc_port", grpcPort)
+
+	select {
+	case err := <-serveErr:
+		if err != nil {
+			return fmt.Errorf("serve Auth gRPC: %w", err)
+		}
+		return nil
+
+	case <-serviceCtx.Done():
+		logger.Info("Stopping Auth service")
+		healthServer.Shutdown()
+
+		forceStop := time.AfterFunc(5*time.Second, grpcServer.Stop)
+		grpcServer.GracefulStop()
+		forceStop.Stop()
+
+		return nil
 	}
 }

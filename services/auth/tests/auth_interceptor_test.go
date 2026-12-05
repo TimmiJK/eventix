@@ -2,7 +2,9 @@ package tests
 
 import (
 	"context"
-	jwtTokens "eventix/pkg/jwt"
+	"errors"
+	"eventix/pkg/helpers"
+	"eventix/pkg/session"
 	"eventix/proto/auth/pb"
 	"eventix/services/auth/internal/authctx"
 	interceptor "eventix/services/auth/internal/interceptor"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -18,19 +21,135 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+type rateLimitRedis struct {
+	redis.Scripter
+	eval func(ctx context.Context, keys []string, args ...any) *redis.Cmd
+}
+
+func TestPasswordWorkLimit(t *testing.T) {
+	check := interceptor.PasswordWorkLimit(1)
+	login := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_Login_FullMethodName}
+	register := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_Register_FullMethodName}
+	getMe := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_GetMe_FullMethodName}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := check(ctx, nil, login, func(context.Context, any) (any, error) {
+			close(entered)
+			select {
+			case <-release:
+				return nil, status.Error(codes.Unauthenticated, "invalid credentials")
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("login handler did not start")
+	}
+
+	unexpectedHandler := func(context.Context, any) (any, error) {
+		t.Fatal("handler ran without a free slot")
+		return nil, nil
+	}
+	_, err := check(ctx, nil, register, unexpectedHandler)
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+
+	okHandler := func(context.Context, any) (any, error) { return "ok", nil }
+	resp, err := check(ctx, nil, getMe, okHandler)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", resp)
+
+	close(release)
+	require.Equal(t, codes.Unauthenticated, status.Code(<-done))
+	resp, err = check(ctx, nil, register, okHandler)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", resp)
+
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	_, err = check(cancelled, nil, login, unexpectedHandler)
+	assert.Equal(t, codes.Canceled, status.Code(err))
+}
+
+func (r rateLimitRedis) EvalSha(ctx context.Context, _ string, keys []string, args ...any) *redis.Cmd {
+	return r.eval(ctx, keys, args...)
+}
+
+func TestAuthRateLimit(t *testing.T) {
+	t.Run("Limits the same email per operation", func(t *testing.T) {
+		attempts := make(map[string]int64)
+		check := interceptor.AuthRateLimit(rateLimitRedis{eval: func(ctx context.Context, keys []string, args ...any) *redis.Cmd {
+			_, hasDeadline := ctx.Deadline()
+			assert.True(t, hasDeadline)
+			require.Len(t, keys, 1)
+			assert.NotContains(t, keys[0], "@example.com")
+			assert.Equal(t, []any{int64(60_000)}, args)
+			attempts[keys[0]]++
+			return redis.NewCmdResult(attempts[keys[0]], nil)
+		}})
+		calls := 0
+		handler := func(context.Context, any) (any, error) {
+			calls++
+			return "ok", nil
+		}
+		login := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_Login_FullMethodName}
+		for i := 0; i < 5; i++ {
+			_, err := check(t.Context(), &pb.LoginRequest{Email: "User@Example.com"}, login, handler)
+			require.NoError(t, err)
+		}
+		resp, err := check(t.Context(), &pb.LoginRequest{Email: " user@example.com "}, login, handler)
+		assert.Nil(t, resp)
+		require.Equal(t, codes.ResourceExhausted, status.Code(err))
+
+		_, err = check(t.Context(), &pb.LoginRequest{Email: "other@example.com"}, login, handler)
+		require.NoError(t, err)
+		register := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_Register_FullMethodName}
+		_, err = check(t.Context(), &pb.RegisterRequest{Email: "user@example.com"}, register, handler)
+		require.NoError(t, err)
+		assert.Equal(t, 7, calls)
+	})
+
+	t.Run("Rejects login when Redis is unavailable", func(t *testing.T) {
+		check := interceptor.AuthRateLimit(rateLimitRedis{eval: func(context.Context, []string, ...any) *redis.Cmd {
+			return redis.NewCmdResult(nil, errors.New("redis unavailable"))
+		}})
+		resp, err := check(t.Context(), &pb.LoginRequest{Email: "user@example.com"},
+			&grpc.UnaryServerInfo{FullMethod: pb.AuthService_Login_FullMethodName},
+			func(context.Context, any) (any, error) {
+				t.Fatal("login handler should not be called")
+				return nil, nil
+			})
+		assert.Nil(t, resp)
+		assert.Equal(t, codes.Unavailable, status.Code(err))
+	})
+
+	t.Run("Other methods bypass the limiter", func(t *testing.T) {
+		check := interceptor.AuthRateLimit(nil)
+		resp, err := check(t.Context(), &pb.GetMeRequest{},
+			&grpc.UnaryServerInfo{FullMethod: pb.AuthService_GetMe_FullMethodName},
+			func(context.Context, any) (any, error) { return "ok", nil })
+		require.NoError(t, err)
+		assert.Equal(t, "ok", resp)
+	})
+}
+
 func TestAuthInterceptor_GetMe(t *testing.T) {
 	secret := "test-secret"
 	userID := uuid.New()
-	access, err := jwtTokens.CreateAccessToken(userID, "test@example.com", "user", secret, time.Minute)
-	require.NoError(t, err)
-	expired, err := jwtTokens.CreateAccessToken(userID, "test@example.com", "user", secret, -time.Minute)
-	require.NoError(t, err)
-	refresh, err := jwtTokens.CreateRefreshToken(userID, uuid.NewString(), secret, time.Minute)
-	require.NoError(t, err)
-	wrongSecret, err := jwtTokens.CreateAccessToken(userID, "test@example.com", "user", "other-secret", time.Minute)
-	require.NoError(t, err)
+	access := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour).Access
+	expired := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, -time.Minute, time.Hour).Access
+	refresh := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, time.Minute, time.Minute).Refresh
+	wrongSecret := helpers.IssueTestTokens(t, userID, "test@example.com", "user", "other-secret", time.Minute, time.Hour).Access
 
-	check := interceptor.AuthInterceptor(secret)
+	check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error { return nil }))
 	info := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_GetMe_FullMethodName}
 	req := &pb.GetMeRequest{}
 
@@ -78,7 +197,7 @@ func TestAuthInterceptor_GetMe(t *testing.T) {
 }
 
 func TestAuthInterceptor_MethodPolicy(t *testing.T) {
-	check := interceptor.AuthInterceptor("test-secret")
+	check := interceptor.AuthInterceptor("test-secret", helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error { return nil }))
 
 	t.Run("RefreshDoesNotRequireAccessToken", func(t *testing.T) {
 		req := &pb.RefreshTokenRequest{}
@@ -103,4 +222,33 @@ func TestAuthInterceptor_MethodPolicy(t *testing.T) {
 		assert.Nil(t, resp)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
+}
+
+func TestAuthInterceptor_SessionUnavailableOrRevoked(t *testing.T) {
+	const secret = "test-secret"
+	userID := uuid.New()
+	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour)
+	for _, tc := range []struct {
+		name string
+		err  error
+		code codes.Code
+	}{
+		{"Revoked", session.ErrInactive, codes.Unauthenticated},
+		{"RedisUnavailable", errors.New("Redis offline"), codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(_ context.Context, owner, sid uuid.UUID) error {
+				assert.Equal(t, userID, owner)
+				assert.Equal(t, tokens.SessionID, sid)
+				return tc.err
+			}))
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+tokens.Access))
+			resp, err := check(ctx, nil, &grpc.UnaryServerInfo{FullMethod: pb.AuthService_GetMe_FullMethodName}, func(context.Context, any) (any, error) {
+				t.Fatal("handler ran without an active session")
+				return nil, nil
+			})
+			assert.Nil(t, resp)
+			assert.Equal(t, tc.code, status.Code(err))
+		})
+	}
 }
