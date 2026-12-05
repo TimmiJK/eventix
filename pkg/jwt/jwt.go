@@ -71,7 +71,7 @@ func ValidateRefreshToken(refreshToken string, secret string) (*RefreshClaims, e
 	}
 
 	id, err := uuid.Parse(claims.UserID)
-	if err != nil || id == uuid.Nil || claims.TokenUse != "refresh" || !(strings.TrimSpace(claims.ID) != "" || strings.TrimSpace(claims.TokenID) != "") {
+	if err != nil || id == uuid.Nil || claims.TokenUse != "refresh" || strings.TrimSpace(claims.ID) == "" || strings.TrimSpace(claims.TokenID) == "" {
 		return nil, jwt.ErrTokenInvalidClaims
 	}
 

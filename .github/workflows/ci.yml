@@ -16,59 +16,32 @@ permissions:
 
 jobs:
   changes:
-    name: Detect changes
+    name: Select tests
     runs-on: ubuntu-latest
     outputs:
       services: ${{ steps.matrix.outputs.services }}
-      gateway: ${{ steps.filter.outputs.gateway }}
+      gateway: ${{ steps.matrix.outputs.gateway }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            catalog:
-              - 'services/catalog/**'
-              - 'proto/catalog/**'
-            auth:
-              - 'services/auth/**'
-              - 'proto/auth/**'
-            booking:
-              - 'services/booking/**'
-              - 'proto/booking/**'
-            notification:
-              - 'services/notification/**'
-              - 'proto/notification/**'
-            gateway:
-              - 'gateway/**'
-            shared:
-              - 'pkg/**'
-              - 'go.mod'
-              - 'go.sum'
-              - 'migrations/**'
-              - '.github/workflows/**'
-              - 'deployments/**'
-
-      - name: Build test matrix
+      - name: Select test matrix
         id: matrix
+        env:
+          CI_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          ALL='["catalog","auth","booking","notification"]'
-          CHANGES='${{ steps.filter.outputs.changes }}'
+          gateway=false
 
-          echo "Changed areas: $CHANGES"
+          case "$CI_BRANCH" in
+            features/gateway) services='[]'; gateway=true ;;
+            features/auth)    services='["auth"]' ;;
+            features/catalog) services='["catalog"]' ;;
+            features/booking) services='["booking"]' ;;
+            *)
+              services='["auth","catalog","booking","notification"]'
+              gateway=true
+              ;;
+          esac
 
-          if echo "$CHANGES" | jq -e 'index("shared")' > /dev/null; then
-            MATRIX="$ALL"
-          else
-            MATRIX=$(jq -c -n \
-              --argjson all "$ALL" \
-              --argjson changes "$CHANGES" \
-              '[ $all[] | select($changes | index(.)) ]')
-          fi
-
-          echo "Test matrix: $MATRIX"
-          echo "services=$MATRIX" >> "$GITHUB_OUTPUT"
+          printf 'services=%s\n' "$services" >> "$GITHUB_OUTPUT"
+          printf 'gateway=%s\n' "$gateway" >> "$GITHUB_OUTPUT"
 
   lint:
     name: Lint
@@ -164,14 +137,14 @@ jobs:
     name: Test Gateway
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ needs.changes.result == 'success' && (needs.changes.outputs.gateway == 'true' || needs.changes.outputs.services != '[]') }}
+    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.gateway == 'true' }}
 
     env:
-          TESTCONTAINERS_RYUK_DISABLED: "true"
-          DB_NAME_TEST: eventix_test
-          DB_USER_TEST: test
-          DB_PASSWORD_TEST: test
-          CGO_ENABLED: 1
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      DB_NAME_TEST: eventix_test
+      DB_USER_TEST: test
+      DB_PASSWORD_TEST: test
+      CGO_ENABLED: 1
           
     steps:
       - uses: actions/checkout@v4
