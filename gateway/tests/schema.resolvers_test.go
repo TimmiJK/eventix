@@ -7,14 +7,15 @@ import (
 	"eventix/gateway/graph/model"
 	grpcclients "eventix/gateway/internal/grpc_clients"
 	authPb "eventix/proto/auth/pb"
+	bookingPb "eventix/proto/booking/pb"
 	catalogPb "eventix/proto/catalog/pb"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2/gqlerror"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -22,12 +23,22 @@ import (
 )
 
 type MockAuthClient struct {
+	MockListSessions  func(context.Context, *authPb.ListSessionsRequest, ...grpc.CallOption) (*authPb.ListSessionsResponse, error)
+	MockRevokeSession func(context.Context, *authPb.RevokeSessionRequest, ...grpc.CallOption) (*authPb.RevokeSessionResponse, error)
 	MockRegister      func(ctx context.Context, in *authPb.RegisterRequest, opts ...grpc.CallOption) (*authPb.RegisterResponse, error)
 	MockLogin         func(ctx context.Context, in *authPb.LoginRequest, opts ...grpc.CallOption) (*authPb.LoginResponse, error)
 	MockLogout        func(ctx context.Context, in *authPb.LogoutRequest, opts ...grpc.CallOption) (*authPb.LogoutResponse, error)
 	MockRefreshToken  func(ctx context.Context, in *authPb.RefreshTokenRequest, opts ...grpc.CallOption) (*authPb.RefreshTokenResponse, error)
 	MockValidateToken func(ctx context.Context, in *authPb.ValidateTokenRequest, opts ...grpc.CallOption) (*authPb.ValidateTokenResponse, error)
 	MockGetMe         func(ctx context.Context, in *authPb.GetMeRequest, opts ...grpc.CallOption) (*authPb.GetMeResponse, error)
+}
+
+func (m *MockAuthClient) ListSessions(ctx context.Context, req *authPb.ListSessionsRequest, opts ...grpc.CallOption) (*authPb.ListSessionsResponse, error) {
+	return m.MockListSessions(ctx, req, opts...)
+}
+
+func (m *MockAuthClient) RevokeSession(ctx context.Context, req *authPb.RevokeSessionRequest, opts ...grpc.CallOption) (*authPb.RevokeSessionResponse, error) {
+	return m.MockRevokeSession(ctx, req, opts...)
 }
 
 func (m *MockAuthClient) Register(ctx context.Context, in *authPb.RegisterRequest, opts ...grpc.CallOption) (*authPb.RegisterResponse, error) {
@@ -55,11 +66,26 @@ func (m *MockAuthClient) GetMe(ctx context.Context, in *authPb.GetMeRequest, opt
 }
 
 type MockCatalogClient struct {
-	MockGetEvent    func(ctx context.Context, in *catalogPb.GetEventRequest, opts ...grpc.CallOption) (*catalogPb.GetEventResponse, error)
-	MockListEvents  func(ctx context.Context, in *catalogPb.ListEventsRequest, opts ...grpc.CallOption) (*catalogPb.ListEventsResponse, error)
-	MockCreateEvent func(ctx context.Context, in *catalogPb.CreateEventRequest, opts ...grpc.CallOption) (*catalogPb.CreateEventResponse, error)
-	MockUpdateEvent func(ctx context.Context, in *catalogPb.UpdateEventRequest, opts ...grpc.CallOption) (*catalogPb.UpdateEventResponse, error)
-	MockDeleteEvent func(ctx context.Context, in *catalogPb.DeleteEventRequest, opts ...grpc.CallOption) (*catalogPb.DeleteEventResponse, error)
+	MockPublishEvent    func(ctx context.Context, in *catalogPb.PublishEventRequest, opts ...grpc.CallOption) (*catalogPb.PublishEventResponse, error)
+	MockGetEvent        func(ctx context.Context, in *catalogPb.GetEventRequest, opts ...grpc.CallOption) (*catalogPb.GetEventResponse, error)
+	MockListEvents      func(ctx context.Context, in *catalogPb.ListEventsRequest, opts ...grpc.CallOption) (*catalogPb.ListEventsResponse, error)
+	MockCreateEvent     func(ctx context.Context, in *catalogPb.CreateEventRequest, opts ...grpc.CallOption) (*catalogPb.CreateEventResponse, error)
+	MockUpdateEvent     func(ctx context.Context, in *catalogPb.UpdateEventRequest, opts ...grpc.CallOption) (*catalogPb.UpdateEventResponse, error)
+	MockDeleteEvent     func(ctx context.Context, in *catalogPb.DeleteEventRequest, opts ...grpc.CallOption) (*catalogPb.DeleteEventResponse, error)
+	MockGetManagedEvent func(context.Context, *catalogPb.GetEventRequest) (*catalogPb.GetEventResponse, error)
+	MockCancelEvent     func(context.Context, *catalogPb.CancelEventRequest) (*catalogPb.CancelEventResponse, error)
+}
+
+func (m *MockCatalogClient) GetManagedEvent(ctx context.Context, in *catalogPb.GetEventRequest, _ ...grpc.CallOption) (*catalogPb.GetEventResponse, error) {
+	return m.MockGetManagedEvent(ctx, in)
+}
+
+func (m *MockCatalogClient) CancelEvent(ctx context.Context, in *catalogPb.CancelEventRequest, _ ...grpc.CallOption) (*catalogPb.CancelEventResponse, error) {
+	return m.MockCancelEvent(ctx, in)
+}
+
+func (m *MockCatalogClient) PublishEvent(ctx context.Context, in *catalogPb.PublishEventRequest, opts ...grpc.CallOption) (*catalogPb.PublishEventResponse, error) {
+	return m.MockPublishEvent(ctx, in, opts...)
 }
 
 func (m *MockCatalogClient) GetEvent(ctx context.Context, in *catalogPb.GetEventRequest, opts ...grpc.CallOption) (*catalogPb.GetEventResponse, error) {
@@ -80,6 +106,229 @@ func (m *MockCatalogClient) UpdateEvent(ctx context.Context, in *catalogPb.Updat
 
 func (m *MockCatalogClient) DeleteEvent(ctx context.Context, in *catalogPb.DeleteEventRequest, opts ...grpc.CallOption) (*catalogPb.DeleteEventResponse, error) {
 	return m.MockDeleteEvent(ctx, in, opts...)
+}
+
+type MockBookingClient struct {
+	bookingPb.BookingServiceClient
+	MockCreateBooking  func(context.Context, *bookingPb.CreateBookingRequest) (*bookingPb.CreateBookingResponse, error)
+	MockListEventSeats func(context.Context, *bookingPb.ListEventSeatsRequest) (*bookingPb.ListEventSeatsResponse, error)
+}
+
+func (m *MockBookingClient) ListEventSeats(ctx context.Context, in *bookingPb.ListEventSeatsRequest, _ ...grpc.CallOption) (*bookingPb.ListEventSeatsResponse, error) {
+	return m.MockListEventSeats(ctx, in)
+}
+
+func (m *MockBookingClient) CreateBooking(ctx context.Context, in *bookingPb.CreateBookingRequest, _ ...grpc.CallOption) (*bookingPb.CreateBookingResponse, error) {
+	return m.MockCreateBooking(ctx, in)
+}
+
+func TestPublishEventResolver(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		backendErr  error
+		wantErrCode string
+	}{
+		{name: "Success"},
+		{name: "Version conflict", backendErr: status.Error(codes.Aborted, "event was changed"), wantErrCode: "CONFLICT"},
+		{name: "Inventory not ready", backendErr: status.Error(codes.FailedPrecondition, "event cannot be published"), wantErrCode: "FAILED_PRECONDITION"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clients := &grpcclients.Clients{Catalog: &MockCatalogClient{
+				MockPublishEvent: func(ctx context.Context, req *catalogPb.PublishEventRequest, _ ...grpc.CallOption) (*catalogPb.PublishEventResponse, error) {
+					md, ok := metadata.FromOutgoingContext(ctx)
+					require.True(t, ok)
+					assert.Equal(t, []string{"Bearer jwt-access-token"}, md.Get("authorization"))
+					assert.Equal(t, "event-1", req.GetEventId())
+					assert.Equal(t, int64(7), req.GetExpectedVersion())
+					return &catalogPb.PublishEventResponse{Version: 8}, tc.backendErr
+				},
+			}}
+			version, err := graph.NewResolver(clients).Mutation().PublishEvent(
+				context.WithValue(t.Context(), "accessTokenKey", "jwt-access-token"), "event-1", 7,
+			)
+			if tc.wantErrCode == "" {
+				require.NoError(t, err)
+				assert.Equal(t, int64(8), version)
+			} else {
+				var gqlErr *gqlerror.Error
+				require.ErrorAs(t, err, &gqlErr)
+				assert.Equal(t, tc.wantErrCode, gqlErr.Extensions["code"])
+				assert.Zero(t, version)
+			}
+		})
+	}
+}
+
+func TestCreateBookingResolver(t *testing.T) {
+	input := model.CreateBookingInput{
+		EventID: "event-1", SeatNumbers: []int64{2147483648, 2147483649}, IdempotencyKey: "booking-retry-key",
+	}
+	ctx := context.WithValue(t.Context(), "accessTokenKey", "jwt-access-token")
+	ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer previous"))
+
+	for _, tc := range []struct {
+		name        string
+		booking     *bookingPb.Booking
+		backendErr  error
+		wantErrCode string
+	}{
+		{
+			name: "Success with int64 seats and amounts",
+			booking: &bookingPb.Booking{
+				Id: "booking-1", EventId: input.EventID, UserId: "buyer-1",
+				Status: bookingPb.BookingStatus_BOOKING_STATUS_HELD, SeatNumbers: input.SeatNumbers,
+				UnitPriceMinor: 2147483648, TotalAmountMinor: 4294967296, Currency: "RUB",
+				ExpiresAt: "2030-01-01T10:10:00Z", CreatedAt: "2030-01-01T10:00:00Z", UpdatedAt: "2030-01-01T10:00:00Z",
+			},
+		},
+		{name: "Unavailable seats", backendErr: status.Error(codes.Aborted, "seats unavailable"), wantErrCode: "CONFLICT"},
+		{name: "Missing booking", wantErrCode: "INTERNAL"},
+		{name: "Unexpected status", booking: &bookingPb.Booking{}, wantErrCode: "INTERNAL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &MockBookingClient{
+				MockCreateBooking: func(ctx context.Context, req *bookingPb.CreateBookingRequest) (*bookingPb.CreateBookingResponse, error) {
+					md, ok := metadata.FromOutgoingContext(ctx)
+					require.True(t, ok)
+					assert.Equal(t, []string{"Bearer jwt-access-token"}, md.Get("authorization"))
+					assert.Equal(t, input.EventID, req.GetEventId())
+					assert.Equal(t, input.SeatNumbers, req.GetSeatNumbers())
+					assert.Equal(t, input.IdempotencyKey, req.GetIdempotencyKey())
+					return &bookingPb.CreateBookingResponse{Booking: tc.booking}, tc.backendErr
+				},
+			}
+			resolver := graph.NewResolver(&grpcclients.Clients{Booking: mock})
+			result, err := resolver.Mutation().CreateBooking(ctx, input)
+			if tc.wantErrCode != "" {
+				var gqlErr *gqlerror.Error
+				require.ErrorAs(t, err, &gqlErr)
+				assert.Equal(t, tc.wantErrCode, gqlErr.Extensions["code"])
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, &model.Booking{
+				ID: tc.booking.Id, EventID: tc.booking.EventId, UserID: tc.booking.UserId,
+				Status: model.BookingStatusHeld, SeatNumbers: tc.booking.SeatNumbers,
+				UnitPriceMinor: tc.booking.UnitPriceMinor, TotalAmountMinor: tc.booking.TotalAmountMinor,
+				Currency: tc.booking.Currency, ExpiresAt: tc.booking.ExpiresAt,
+				CreatedAt: tc.booking.CreatedAt, UpdatedAt: tc.booking.UpdatedAt,
+			}, result)
+		})
+	}
+}
+
+func TestEventSeatsResolver(t *testing.T) {
+	ctx := context.WithValue(t.Context(), "accessTokenKey", "jwt-access-token")
+	after, size, next := int64(42), int32(2), int64(48)
+	for _, tc := range []struct {
+		name string
+		next *int64
+	}{
+		{name: "NextPage", next: &next},
+		{name: "LastPage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &MockBookingClient{MockListEventSeats: func(ctx context.Context, req *bookingPb.ListEventSeatsRequest) (*bookingPb.ListEventSeatsResponse, error) {
+				md, _ := metadata.FromOutgoingContext(ctx)
+				assert.Equal(t, []string{"Bearer jwt-access-token"}, md.Get("authorization"))
+				assert.Equal(t, "event-1", req.GetEventId())
+				assert.Equal(t, after, req.GetAfterSeatNumber())
+				assert.Equal(t, size, req.GetPageSize())
+				return &bookingPb.ListEventSeatsResponse{
+					Seats:               []*bookingPb.EventSeat{{SeatNumber: next, Status: bookingPb.EventSeatStatus_EVENT_SEAT_STATUS_AVAILABLE}},
+					NextAfterSeatNumber: tc.next,
+				}, nil
+			}}
+			resolver := graph.NewResolver(&grpcclients.Clients{Booking: mock})
+			page, err := resolver.Query().EventSeats(ctx, "event-1", &after, &size)
+			require.NoError(t, err)
+			require.Len(t, page.Seats, 1)
+			assert.Equal(t, next, page.Seats[0].SeatNumber)
+			assert.Equal(t, model.EventSeatStatusAvailable, page.Seats[0].Status)
+			assert.Equal(t, tc.next, page.NextAfterSeatNumber)
+		})
+	}
+}
+
+func TestManagedEventAndCancelEventResolvers(t *testing.T) {
+	ctx := context.WithValue(t.Context(), "accessTokenKey", "jwt-access-token")
+	assertAuth := func(ctx context.Context) {
+		md, _ := metadata.FromOutgoingContext(ctx)
+		assert.Equal(t, []string{"Bearer jwt-access-token"}, md.Get("authorization"))
+	}
+	mock := &MockCatalogClient{
+		MockGetManagedEvent: func(ctx context.Context, req *catalogPb.GetEventRequest) (*catalogPb.GetEventResponse, error) {
+			assertAuth(ctx)
+			assert.Equal(t, "event-1", req.GetEventId())
+			return &catalogPb.GetEventResponse{Event: &catalogPb.Event{
+				Id: "event-1", EventDate: "2030-01-01T10:00:00Z", Status: "PUBLISHED", Version: 2,
+			}}, nil
+		},
+		MockCancelEvent: func(ctx context.Context, req *catalogPb.CancelEventRequest) (*catalogPb.CancelEventResponse, error) {
+			assertAuth(ctx)
+			assert.Equal(t, "event-1", req.GetEventId())
+			assert.Equal(t, int64(2), req.GetExpectedVersion())
+			return &catalogPb.CancelEventResponse{Version: 3}, nil
+		},
+	}
+	resolver := graph.NewResolver(&grpcclients.Clients{Catalog: mock})
+	event, err := resolver.Query().ManagedEvent(ctx, "event-1")
+	require.NoError(t, err)
+	require.NotNil(t, event)
+	assert.Equal(t, "PUBLISHED", event.Status)
+	version, err := resolver.Mutation().CancelEvent(ctx, event.ID, event.Version)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), version)
+}
+
+func TestBookingAndPublishResolvers_RequireAccessToken(t *testing.T) {
+	resolver := graph.NewResolver(&grpcclients.Clients{})
+	for _, tc := range []struct {
+		name string
+		call func(context.Context) error
+	}{
+		{"publishEvent", func(ctx context.Context) error {
+			_, err := resolver.Mutation().PublishEvent(ctx, "event-1", 1)
+			return err
+		}},
+		{"managedEvent", func(ctx context.Context) error {
+			_, err := resolver.Query().ManagedEvent(ctx, "event-1")
+			return err
+		}},
+		{"cancelEvent", func(ctx context.Context) error {
+			_, err := resolver.Mutation().CancelEvent(ctx, "event-1", 2)
+			return err
+		}},
+		{"createBooking", func(ctx context.Context) error {
+			_, err := resolver.Mutation().CreateBooking(ctx, model.CreateBookingInput{})
+			return err
+		}},
+		{"confirmBooking", func(ctx context.Context) error {
+			_, err := resolver.Mutation().ConfirmBooking(ctx, "booking-1")
+			return err
+		}},
+		{"cancelBooking", func(ctx context.Context) error {
+			_, err := resolver.Mutation().CancelBooking(ctx, "booking-1")
+			return err
+		}},
+		{"addEventSeats", func(ctx context.Context) error {
+			_, err := resolver.Mutation().AddEventSeats(ctx, model.AddEventSeatsInput{})
+			return err
+		}},
+		{"booking", func(ctx context.Context) error { _, err := resolver.Query().Booking(ctx, "booking-1"); return err }},
+		{"eventSeats", func(ctx context.Context) error {
+			_, err := resolver.Query().EventSeats(ctx, "event-1", nil, nil)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gqlErr *gqlerror.Error
+			require.ErrorAs(t, tc.call(t.Context()), &gqlErr)
+			assert.Equal(t, "UNAUTHORIZED", gqlErr.Extensions["code"])
+		})
+	}
 }
 
 func TestAuthResolver_Success(t *testing.T) {
@@ -137,7 +386,7 @@ func TestAuthResolver_Success(t *testing.T) {
 		assert.Equal(t, "user-123", result.UserID)
 		assert.Equal(t, "access-token", result.AccessToken)
 		assert.Equal(t, "refresh-token", result.RefreshToken)
-		assert.Equal(t, int32(900), result.ExpiresIn)
+		assert.Equal(t, int64(900), result.ExpiresIn)
 	})
 
 	t.Run("Login", func(t *testing.T) {
@@ -151,7 +400,7 @@ func TestAuthResolver_Success(t *testing.T) {
 		assert.Equal(t, "user-123", result.UserID)
 		assert.Equal(t, "access-token123", result.AccessToken)
 		assert.Equal(t, "refresh-token123", result.RefreshToken)
-		assert.Equal(t, int32(900), result.ExpiresIn)
+		assert.Equal(t, int64(900), result.ExpiresIn)
 	})
 
 	t.Run("Logout", func(t *testing.T) {
@@ -159,6 +408,35 @@ func TestAuthResolver_Success(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, result)
 	})
+}
+
+func assertPublicGraphQLError(t *testing.T, err error, code, message string) {
+	t.Helper()
+	var gqlErr *gqlerror.Error
+	require.ErrorAs(t, err, &gqlErr)
+	assert.Equal(t, message, gqlErr.Message)
+	assert.Equal(t, map[string]interface{}{"code": code}, gqlErr.Extensions)
+}
+
+func TestMapGRPCToGraphQLError_HidesBackendDetails(t *testing.T) {
+	for _, tc := range []struct {
+		status  codes.Code
+		code    string
+		message string
+	}{
+		{codes.Internal, "INTERNAL", "Internal server error"},
+		{codes.InvalidArgument, "BAD_REQUEST", "Invalid request"},
+		{codes.PermissionDenied, "FORBIDDEN", "Access denied"},
+		{codes.ResourceExhausted, "RESOURCE_EXHAUSTED", "Limit reached"},
+	} {
+		t.Run(tc.status.String(), func(t *testing.T) {
+			backendErr, err := status.New(tc.status, "backend diagnostic").WithDetails(&errdetails.ErrorInfo{
+				Reason: "PRIVATE_DIAGNOSTIC", Metadata: map[string]string{"component": "database"},
+			})
+			require.NoError(t, err)
+			assertPublicGraphQLError(t, graph.MapGRPCToGraphQLError(backendErr.Err()), tc.code, tc.message)
+		})
+	}
 }
 
 func TestAuthResolver_Error(t *testing.T) {
@@ -201,7 +479,7 @@ func TestAuthResolver_Error(t *testing.T) {
 
 		require.Error(t, err)
 		assert.Empty(t, result)
-		assert.Contains(t, err.Error(), "registration failed")
+		assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 	})
 
 	t.Run("LoginError", func(t *testing.T) {
@@ -214,7 +492,7 @@ func TestAuthResolver_Error(t *testing.T) {
 
 		require.Error(t, err)
 		assert.Empty(t, result)
-		assert.Equal(t, "input: login failed", err.Error())
+		assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 	})
 
 	t.Run("LogoutError", func(t *testing.T) {
@@ -222,7 +500,7 @@ func TestAuthResolver_Error(t *testing.T) {
 
 		require.Error(t, err)
 		assert.False(t, result)
-		assert.Contains(t, err.Error(), "logout failed")
+		assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 	})
 }
 
@@ -261,8 +539,9 @@ func TestCatalogResolvers_Success(t *testing.T) {
 			assert.Empty(t, in.Description)
 			assert.Empty(t, in.EventDate)
 			assert.Zero(t, in.PriceMinor)
+			assert.Zero(t, in.TotalSeats)
 			assert.Equal(t, int64(1), in.ExpectedVersion)
-			assert.Equal(t, []string{"venue", "total_seats"}, in.GetUpdateMask().GetPaths())
+			assert.Equal(t, []string{"venue"}, in.GetUpdateMask().GetPaths())
 
 			return &catalogPb.UpdateEventResponse{
 				Event: &catalogPb.Event{
@@ -271,8 +550,8 @@ func TestCatalogResolvers_Success(t *testing.T) {
 					Description:    "Something about event",
 					Venue:          in.Venue,
 					EventDate:      "2026-05-05T21:00:00Z",
-					TotalSeats:     in.TotalSeats,
-					AvailableSeats: in.TotalSeats,
+					TotalSeats:     150,
+					AvailableSeats: 150,
 					PriceMinor:     9999,
 					Currency:       "RUB",
 					Version:        2,
@@ -317,7 +596,7 @@ func TestCatalogResolvers_Success(t *testing.T) {
 	description := "Something about event"
 	venue := "Los-Angeles"
 	eventDate := time.Date(2026, time.May, 5, 21, 00, 00, 00, time.UTC)
-	totalSeats := 150
+	totalSeats := int64(150)
 	price := int64(9999)
 	t.Run("CreateEvent", func(t *testing.T) {
 		createEventInput := model.CreateEventInput{
@@ -325,7 +604,7 @@ func TestCatalogResolvers_Success(t *testing.T) {
 			Description: &description,
 			Venue:       venue,
 			EventDate:   eventDate,
-			TotalSeats:  int32(totalSeats),
+			TotalSeats:  totalSeats,
 			PriceMinor:  price,
 			Currency:    "RUB",
 		}
@@ -339,8 +618,8 @@ func TestCatalogResolvers_Success(t *testing.T) {
 		assert.Equal(t, &description, result.Description)
 		assert.Equal(t, venue, result.Venue)
 		assert.Equal(t, eventDate, result.EventDate)
-		assert.Equal(t, int32(totalSeats), result.TotalSeats)
-		assert.Equal(t, int32(totalSeats), result.AvailableSeats)
+		assert.Equal(t, totalSeats, result.TotalSeats)
+		assert.Equal(t, totalSeats, result.AvailableSeats)
 		assert.Equal(t, price, result.PriceMinor)
 
 		assert.Equal(t, int64(1), result.Version)
@@ -350,17 +629,15 @@ func TestCatalogResolvers_Success(t *testing.T) {
 
 	t.Run("UpdateEvent", func(t *testing.T) {
 		newVenue := "Washington"
-		newTotalSeats := int32(500)
 
 		updateEventInput := model.UpdateEventInput{
 			Title:           &title,
 			Description:     &description,
 			Venue:           &newVenue,
 			EventDate:       &eventDate,
-			TotalSeats:      &newTotalSeats,
 			PriceMinor:      &price,
 			ExpectedVersion: 1,
-			UpdateMask:      []model.EventField{"venue", "totalSeats"},
+			UpdateMask:      []model.EventField{"venue"},
 		}
 
 		ctx := catalogResolverContext()
@@ -372,8 +649,8 @@ func TestCatalogResolvers_Success(t *testing.T) {
 		assert.Equal(t, &description, result.Description)
 		assert.Equal(t, newVenue, result.Venue)
 		assert.Equal(t, eventDate, result.EventDate)
-		assert.Equal(t, newTotalSeats, result.TotalSeats)
-		assert.Equal(t, newTotalSeats, result.AvailableSeats)
+		assert.Equal(t, int64(150), result.TotalSeats)
+		assert.Equal(t, int64(150), result.AvailableSeats)
 		assert.Equal(t, price, result.PriceMinor)
 	})
 
@@ -451,7 +728,7 @@ func TestCatalogResolvers_Error(t *testing.T) {
 	description := "Something about event"
 	venue := "Los-Angeles"
 	eventDate := time.Date(2026, time.May, 5, 21, 00, 00, 00, time.Local)
-	totalSeats := int32(150)
+	totalSeats := int64(150)
 	price := int64(9999)
 	t.Run("CreateEventError", func(t *testing.T) {
 		createEventInput := model.CreateEventInput{
@@ -468,7 +745,7 @@ func TestCatalogResolvers_Error(t *testing.T) {
 		require.Error(t, err)
 		assert.Empty(t, result)
 
-		assert.Contains(t, err.Error(), "failed to create an event")
+		assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 	})
 
 	t.Run("UpdateEventError", func(t *testing.T) {
@@ -477,7 +754,6 @@ func TestCatalogResolvers_Error(t *testing.T) {
 			Description:     &description,
 			Venue:           &venue,
 			EventDate:       &eventDate,
-			TotalSeats:      &totalSeats,
 			PriceMinor:      &price,
 			ExpectedVersion: 1,
 		}
@@ -486,7 +762,7 @@ func TestCatalogResolvers_Error(t *testing.T) {
 		require.Error(t, err)
 		assert.Empty(t, result)
 
-		assert.Contains(t, err.Error(), "failed to update an event")
+		assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 	})
 
 	t.Run("DeleteEventError", func(t *testing.T) {
@@ -495,7 +771,7 @@ func TestCatalogResolvers_Error(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, result)
 
-		assert.Contains(t, err.Error(), "failed to delete an event")
+		assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 	})
 }
 
@@ -535,8 +811,8 @@ func TestGetEventResolvers_Success(t *testing.T) {
 	assert.Equal(t, &description, result.Description)
 	assert.Equal(t, "London", result.Venue)
 	assert.Equal(t, time.Date(2025, 12, 31, 20, 00, 00, 00, time.UTC), result.EventDate)
-	assert.Equal(t, int32(1000), result.TotalSeats)
-	assert.Equal(t, int32(670), result.AvailableSeats)
+	assert.Equal(t, int64(1000), result.TotalSeats)
+	assert.Equal(t, int64(670), result.AvailableSeats)
 	assert.Equal(t, int64(41212), result.PriceMinor)
 }
 
@@ -559,7 +835,7 @@ func TestGetEventResolvers_Error(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, result)
 
-	assert.Contains(t, err.Error(), "failed to get event")
+	assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 }
 
 func TestListEventsResolvers_Success(t *testing.T) {
@@ -570,8 +846,8 @@ func TestListEventsResolvers_Success(t *testing.T) {
 			Description:    "Welcome to .....",
 			Venue:          "London",
 			EventDate:      "2025-10-25T20:00:00Z",
-			TotalSeats:     int32(500),
-			AvailableSeats: int32(500),
+			TotalSeats:     int64(500),
+			AvailableSeats: int64(500),
 			PriceMinor:     15050,
 		},
 		&catalogPb.Event{
@@ -580,8 +856,8 @@ func TestListEventsResolvers_Success(t *testing.T) {
 			Description:    "something...",
 			Venue:          "Amsterdam",
 			EventDate:      "2025-12-31T20:00:00Z",
-			TotalSeats:     int32(1567),
-			AvailableSeats: int32(1200),
+			TotalSeats:     int64(1567),
+			AvailableSeats: int64(1200),
 			PriceMinor:     9999,
 		},
 	}
@@ -663,14 +939,14 @@ func TestListEventsResolvers_Error(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, result)
 
-	assert.Contains(t, err.Error(), "failed to get list of events")
+	assertPublicGraphQLError(t, err, "INTERNAL", "Internal server error")
 }
 
 func TestGetEventResolvers_NotFoundError(t *testing.T) {
 	mockAuth := &MockAuthClient{}
 	mockCatalog := &MockCatalogClient{
 		MockGetEvent: func(ctx context.Context, in *catalogPb.GetEventRequest, opts ...grpc.CallOption) (*catalogPb.GetEventResponse, error) {
-			return nil, errors.New("event not found")
+			return nil, status.Error(codes.NotFound, "event not found")
 		},
 	}
 	resolver := &graph.Resolver{
@@ -682,7 +958,7 @@ func TestGetEventResolvers_NotFoundError(t *testing.T) {
 	result, err := resolver.Query().GetEvent(context.Background(), "non-existent-id")
 	require.Error(t, err)
 	assert.Empty(t, result)
-	assert.Contains(t, strings.ToLower(err.Error()), "not found")
+	assertPublicGraphQLError(t, err, "NOT_FOUND", "Resource not found")
 }
 
 func TestGetMeResolver_Success(t *testing.T) {
@@ -718,7 +994,7 @@ func TestGetMeResolver_Error(t *testing.T) {
 		var gqlErr *gqlerror.Error
 		require.ErrorAs(t, err, &gqlErr)
 		assert.Equal(t, "UNAUTHORIZED", gqlErr.Extensions["code"])
-		assert.Equal(t, "authentication required", gqlErr.Message)
+		assert.Equal(t, "Authentication required or invalid credentials", gqlErr.Message)
 	})
 
 	t.Run("AuthRejectsToken", func(t *testing.T) {
@@ -736,6 +1012,6 @@ func TestGetMeResolver_Error(t *testing.T) {
 		var gqlErr *gqlerror.Error
 		require.ErrorAs(t, err, &gqlErr)
 		assert.Equal(t, "UNAUTHORIZED", gqlErr.Extensions["code"])
-		assert.Equal(t, "invalid access token", gqlErr.Message)
+		assert.Equal(t, "Authentication required or invalid credentials", gqlErr.Message)
 	})
 }

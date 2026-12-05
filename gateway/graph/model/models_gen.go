@@ -10,11 +10,37 @@ import (
 	"time"
 )
 
+type AddEventSeatsInput struct {
+	EventID     string `json:"eventId"`
+	Quantity    int64  `json:"quantity"`
+	OperationID string `json:"operationId"`
+}
+
 type AuthPayload struct {
 	UserID       string `json:"userId"`
 	AccessToken  string `json:"accessToken"`
 	RefreshToken string `json:"refreshToken"`
-	ExpiresIn    int32  `json:"expiresIn"`
+	ExpiresIn    int64  `json:"expiresIn"`
+}
+
+type Booking struct {
+	ID               string        `json:"id"`
+	UserID           string        `json:"userId"`
+	EventID          string        `json:"eventId"`
+	Status           BookingStatus `json:"status"`
+	ExpiresAt        string        `json:"expiresAt"`
+	UnitPriceMinor   int64         `json:"unitPriceMinor"`
+	TotalAmountMinor int64         `json:"totalAmountMinor"`
+	Currency         string        `json:"currency"`
+	CreatedAt        string        `json:"createdAt"`
+	UpdatedAt        string        `json:"updatedAt"`
+	SeatNumbers      []int64       `json:"seatNumbers"`
+}
+
+type CreateBookingInput struct {
+	EventID        string  `json:"eventId"`
+	SeatNumbers    []int64 `json:"seatNumbers"`
+	IdempotencyKey string  `json:"idempotencyKey"`
 }
 
 type CreateEventInput struct {
@@ -22,7 +48,7 @@ type CreateEventInput struct {
 	Description *string   `json:"description,omitempty"`
 	Venue       string    `json:"venue"`
 	EventDate   time.Time `json:"eventDate"`
-	TotalSeats  int32     `json:"totalSeats"`
+	TotalSeats  int64     `json:"totalSeats"`
 	PriceMinor  int64     `json:"priceMinor"`
 	Currency    string    `json:"currency"`
 }
@@ -33,13 +59,15 @@ type Event struct {
 	Description    *string    `json:"description,omitempty"`
 	Venue          string     `json:"venue"`
 	EventDate      time.Time  `json:"eventDate"`
-	TotalSeats     int32      `json:"totalSeats"`
-	AvailableSeats int32      `json:"availableSeats"`
+	TotalSeats     int64      `json:"totalSeats"`
+	AvailableSeats int64      `json:"availableSeats"`
 	PriceMinor     int64      `json:"priceMinor"`
 	CreatedAt      *time.Time `json:"createdAt,omitempty"`
 	UpdatedAt      *time.Time `json:"updatedAt,omitempty"`
 	Currency       string     `json:"currency"`
 	Version        int64      `json:"version"`
+	InventoryReady bool       `json:"inventoryReady"`
+	Status         string     `json:"status"`
 }
 
 type EventList struct {
@@ -47,6 +75,16 @@ type EventList struct {
 	TotalCount int32    `json:"totalCount"`
 	Page       int32    `json:"page"`
 	PageSize   int32    `json:"pageSize"`
+}
+
+type EventSeat struct {
+	SeatNumber int64           `json:"seatNumber"`
+	Status     EventSeatStatus `json:"status"`
+}
+
+type EventSeatsPage struct {
+	Seats               []*EventSeat `json:"seats"`
+	NextAfterSeatNumber *int64       `json:"nextAfterSeatNumber,omitempty"`
 }
 
 type GetMePayload struct {
@@ -79,8 +117,9 @@ type RefreshTokenInput struct {
 }
 
 type RefreshTokenPayload struct {
-	AccessToken string `json:"accessToken"`
-	ExpiresIn   int32  `json:"expiresIn"`
+	AccessToken  string `json:"accessToken"`
+	RefreshToken string `json:"refreshToken"`
+	ExpiresIn    int64  `json:"expiresIn"`
 }
 
 type RegisterInput struct {
@@ -89,16 +128,79 @@ type RegisterInput struct {
 	Name     string `json:"name"`
 }
 
+type Session struct {
+	SessionID       string `json:"sessionId"`
+	CreatedAtUnixMs int64  `json:"createdAtUnixMs"`
+}
+
 type UpdateEventInput struct {
 	Title           *string      `json:"title,omitempty"`
 	Description     *string      `json:"description,omitempty"`
 	Venue           *string      `json:"venue,omitempty"`
 	EventDate       *time.Time   `json:"eventDate,omitempty"`
-	TotalSeats      *int32       `json:"totalSeats,omitempty"`
 	PriceMinor      *int64       `json:"priceMinor,omitempty"`
 	UpdateMask      []EventField `json:"updateMask,omitempty"`
 	Currency        *string      `json:"currency,omitempty"`
 	ExpectedVersion int64        `json:"expectedVersion"`
+}
+
+type BookingStatus string
+
+const (
+	BookingStatusHeld      BookingStatus = "HELD"
+	BookingStatusConfirmed BookingStatus = "CONFIRMED"
+	BookingStatusCancelled BookingStatus = "CANCELLED"
+	BookingStatusExpired   BookingStatus = "EXPIRED"
+)
+
+var AllBookingStatus = []BookingStatus{
+	BookingStatusHeld,
+	BookingStatusConfirmed,
+	BookingStatusCancelled,
+	BookingStatusExpired,
+}
+
+func (e BookingStatus) IsValid() bool {
+	switch e {
+	case BookingStatusHeld, BookingStatusConfirmed, BookingStatusCancelled, BookingStatusExpired:
+		return true
+	}
+	return false
+}
+
+func (e BookingStatus) String() string {
+	return string(e)
+}
+
+func (e *BookingStatus) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = BookingStatus(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid BookingStatus", str)
+	}
+	return nil
+}
+
+func (e BookingStatus) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *BookingStatus) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e BookingStatus) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
 }
 
 type EventField string
@@ -108,7 +210,6 @@ const (
 	EventFieldDescription EventField = "description"
 	EventFieldVenue       EventField = "venue"
 	EventFieldEventDate   EventField = "eventDate"
-	EventFieldTotalSeats  EventField = "totalSeats"
 	EventFieldPriceMinor  EventField = "priceMinor"
 	EventFieldCurrency    EventField = "currency"
 )
@@ -118,14 +219,13 @@ var AllEventField = []EventField{
 	EventFieldDescription,
 	EventFieldVenue,
 	EventFieldEventDate,
-	EventFieldTotalSeats,
 	EventFieldPriceMinor,
 	EventFieldCurrency,
 }
 
 func (e EventField) IsValid() bool {
 	switch e {
-	case EventFieldTitle, EventFieldDescription, EventFieldVenue, EventFieldEventDate, EventFieldTotalSeats, EventFieldPriceMinor, EventFieldCurrency:
+	case EventFieldTitle, EventFieldDescription, EventFieldVenue, EventFieldEventDate, EventFieldPriceMinor, EventFieldCurrency:
 		return true
 	}
 	return false
@@ -161,6 +261,63 @@ func (e *EventField) UnmarshalJSON(b []byte) error {
 }
 
 func (e EventField) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type EventSeatStatus string
+
+const (
+	EventSeatStatusAvailable EventSeatStatus = "AVAILABLE"
+	EventSeatStatusHeld      EventSeatStatus = "HELD"
+	EventSeatStatusSold      EventSeatStatus = "SOLD"
+)
+
+var AllEventSeatStatus = []EventSeatStatus{
+	EventSeatStatusAvailable,
+	EventSeatStatusHeld,
+	EventSeatStatusSold,
+}
+
+func (e EventSeatStatus) IsValid() bool {
+	switch e {
+	case EventSeatStatusAvailable, EventSeatStatusHeld, EventSeatStatusSold:
+		return true
+	}
+	return false
+}
+
+func (e EventSeatStatus) String() string {
+	return string(e)
+}
+
+func (e *EventSeatStatus) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = EventSeatStatus(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid EventSeatStatus", str)
+	}
+	return nil
+}
+
+func (e EventSeatStatus) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *EventSeatStatus) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e EventSeatStatus) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

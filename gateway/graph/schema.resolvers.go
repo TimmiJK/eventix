@@ -9,11 +9,12 @@ import (
 	"context"
 	"eventix/gateway/graph/model"
 	authPb "eventix/proto/auth/pb"
+	bookingPb "eventix/proto/booking/pb"
 	catalogPb "eventix/proto/catalog/pb"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
@@ -31,12 +32,11 @@ func (r *mutationResolver) Register(ctx context.Context, input model.RegisterInp
 		return nil, handleGRPCError(err)
 	}
 
-	expiresIn := int32(grpcResp.ExpiresIn)
 	return &model.AuthPayload{
-		UserID:       grpcResp.UserId,
-		AccessToken:  grpcResp.AccessToken,
-		RefreshToken: grpcResp.RefreshToken,
-		ExpiresIn:    expiresIn,
+		UserID:       grpcResp.GetUserId(),
+		AccessToken:  grpcResp.GetAccessToken(),
+		RefreshToken: grpcResp.GetRefreshToken(),
+		ExpiresIn:    grpcResp.GetExpiresIn(),
 	}, nil
 }
 
@@ -52,12 +52,11 @@ func (r *mutationResolver) Login(ctx context.Context, input model.LoginInput) (*
 		return nil, handleGRPCError(err)
 	}
 
-	expiresIn := int32(grpcResp.ExpiresIn)
 	return &model.AuthPayload{
-		UserID:       grpcResp.UserId,
-		AccessToken:  grpcResp.AccessToken,
-		RefreshToken: grpcResp.RefreshToken,
-		ExpiresIn:    expiresIn,
+		UserID:       grpcResp.GetUserId(),
+		AccessToken:  grpcResp.GetAccessToken(),
+		RefreshToken: grpcResp.GetRefreshToken(),
+		ExpiresIn:    grpcResp.GetExpiresIn(),
 	}, nil
 }
 
@@ -72,7 +71,7 @@ func (r *mutationResolver) Logout(ctx context.Context, refreshToken string) (boo
 		return false, handleGRPCError(err)
 	}
 
-	return grpcResp.Success, nil
+	return grpcResp.GetSuccess(), nil
 }
 
 // RefreshToken is the resolver for the refreshToken field.
@@ -83,23 +82,33 @@ func (r *mutationResolver) RefreshToken(ctx context.Context, input model.Refresh
 	}
 
 	return &model.RefreshTokenPayload{
-		AccessToken: resp.AccessToken,
-		ExpiresIn:   int32(resp.ExpiresIn),
+		AccessToken:  resp.GetAccessToken(),
+		RefreshToken: resp.GetRefreshToken(),
+		ExpiresIn:    resp.GetExpiresIn(),
 	}, nil
+}
+
+// RevokeSession is the resolver for the revokeSession field.
+func (r *mutationResolver) RevokeSession(ctx context.Context, id string) (bool, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	grpcResp, err := r.Clients.Auth.RevokeSession(grpcCtx, &authPb.RevokeSessionRequest{SessionId: id})
+	if err != nil {
+		return false, handleGRPCError(err)
+	}
+
+	return grpcResp.GetSuccess(), nil
 }
 
 // CreateEvent is the resolver for the createEvent field.
 func (r *mutationResolver) CreateEvent(ctx context.Context, input model.CreateEventInput) (*model.Event, error) {
-	accessToken, ok := ctx.Value("accessTokenKey").(string)
-	if !ok || accessToken == "" {
-		return nil, handleGRPCError(status.Error(codes.Unauthenticated, "authentication required"))
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
 	}
-
-	grpcCtx := metadata.AppendToOutgoingContext(
-		ctx,
-		"authorization",
-		"Bearer "+accessToken,
-	)
 
 	description := ""
 	if input.Description != nil {
@@ -127,31 +136,27 @@ func (r *mutationResolver) CreateEvent(ctx context.Context, input model.CreateEv
 	}
 
 	return &model.Event{
-		ID:             grpcResp.Event.Id,
-		Title:          grpcResp.Event.Title,
-		Description:    &grpcResp.Event.Description,
-		Venue:          grpcResp.Event.Venue,
+		ID:             grpcResp.GetEvent().GetId(),
+		Title:          grpcResp.GetEvent().GetTitle(),
+		Description:    &grpcResp.GetEvent().Description,
+		Venue:          grpcResp.GetEvent().GetVenue(),
 		EventDate:      parseDate,
-		TotalSeats:     grpcResp.Event.TotalSeats,
-		AvailableSeats: grpcResp.Event.AvailableSeats,
-		PriceMinor:     grpcResp.Event.PriceMinor,
-		Currency:       grpcResp.Event.Currency,
-		Version:        grpcResp.Event.Version,
+		TotalSeats:     grpcResp.GetEvent().GetTotalSeats(),
+		AvailableSeats: grpcResp.GetEvent().GetAvailableSeats(),
+		PriceMinor:     grpcResp.GetEvent().GetPriceMinor(),
+		Currency:       grpcResp.GetEvent().GetCurrency(),
+		Version:        grpcResp.GetEvent().GetVersion(),
+		InventoryReady: grpcResp.GetEvent().GetInventoryReady(),
+		Status:         grpcResp.GetEvent().GetStatus(),
 	}, nil
 }
 
 // UpdateEvent is the resolver for the updateEvent field.
 func (r *mutationResolver) UpdateEvent(ctx context.Context, id string, input model.UpdateEventInput) (*model.Event, error) {
-	accessToken, ok := ctx.Value("accessTokenKey").(string)
-	if !ok || accessToken == "" {
-		return nil, handleGRPCError(status.Error(codes.Unauthenticated, "authentication required"))
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
 	}
-
-	grpcCtx := metadata.AppendToOutgoingContext(
-		ctx,
-		"authorization",
-		"Bearer "+accessToken,
-	)
 
 	grpcReq := &catalogPb.UpdateEventRequest{
 		EventId:         id,
@@ -172,9 +177,6 @@ func (r *mutationResolver) UpdateEvent(ctx context.Context, id string, input mod
 		}
 		if input.EventDate != nil {
 			fields = append(fields, "eventDate")
-		}
-		if input.TotalSeats != nil {
-			fields = append(fields, "totalSeats")
 		}
 		if input.PriceMinor != nil {
 			fields = append(fields, "priceMinor")
@@ -217,12 +219,6 @@ func (r *mutationResolver) UpdateEvent(ctx context.Context, id string, input mod
 			}
 			grpcReq.EventDate = input.EventDate.Format(time.RFC3339)
 			path = "event_date"
-		case "totalSeats":
-			if input.TotalSeats == nil {
-				return nil, missingValue(field)
-			}
-			grpcReq.TotalSeats = *input.TotalSeats
-			path = "total_seats"
 		case "priceMinor":
 			if input.PriceMinor == nil {
 				return nil, missingValue(field)
@@ -252,31 +248,27 @@ func (r *mutationResolver) UpdateEvent(ctx context.Context, id string, input mod
 	}
 
 	return &model.Event{
-		ID:             grpcResp.Event.Id,
-		Title:          grpcResp.Event.Title,
-		Description:    &grpcResp.Event.Description,
-		Venue:          grpcResp.Event.Venue,
+		ID:             grpcResp.GetEvent().GetId(),
+		Title:          grpcResp.GetEvent().GetTitle(),
+		Description:    &grpcResp.GetEvent().Description,
+		Venue:          grpcResp.GetEvent().GetVenue(),
 		EventDate:      parseDate,
-		TotalSeats:     grpcResp.Event.TotalSeats,
-		AvailableSeats: grpcResp.Event.AvailableSeats,
-		PriceMinor:     grpcResp.Event.PriceMinor,
-		Currency:       grpcResp.Event.Currency,
-		Version:        grpcResp.Event.Version,
+		TotalSeats:     grpcResp.GetEvent().GetTotalSeats(),
+		AvailableSeats: grpcResp.GetEvent().GetAvailableSeats(),
+		PriceMinor:     grpcResp.GetEvent().GetPriceMinor(),
+		Currency:       grpcResp.GetEvent().GetCurrency(),
+		Version:        grpcResp.GetEvent().GetVersion(),
+		InventoryReady: grpcResp.GetEvent().GetInventoryReady(),
+		Status:         grpcResp.GetEvent().GetStatus(),
 	}, nil
 }
 
 // DeleteEvent is the resolver for the deleteEvent field.
 func (r *mutationResolver) DeleteEvent(ctx context.Context, id string, expectedVersion int64) (bool, error) {
-	accessToken, ok := ctx.Value("accessTokenKey").(string)
-	if !ok || accessToken == "" {
-		return false, handleGRPCError(status.Error(codes.Unauthenticated, "authentication required"))
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return false, err
 	}
-
-	grpcCtx := metadata.AppendToOutgoingContext(
-		ctx,
-		"authorization",
-		"Bearer "+accessToken,
-	)
 
 	grpcReq := catalogPb.DeleteEventRequest{
 		EventId:         id,
@@ -288,7 +280,146 @@ func (r *mutationResolver) DeleteEvent(ctx context.Context, id string, expectedV
 		return false, handleGRPCError(err)
 	}
 
-	return grpcResp.Success, nil
+	return grpcResp.GetSuccess(), nil
+}
+
+// PublishEvent is the resolver for the publishEvent field.
+func (r *mutationResolver) PublishEvent(ctx context.Context, id string, expectedVersion int64) (int64, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	resp, err := r.Clients.Catalog.PublishEvent(grpcCtx, &catalogPb.PublishEventRequest{
+		EventId:         id,
+		ExpectedVersion: expectedVersion,
+	})
+	if err != nil {
+		return 0, handleGRPCError(err)
+	}
+
+	return resp.GetVersion(), nil
+}
+
+// CancelEvent is the resolver for the cancelEvent field.
+func (r *mutationResolver) CancelEvent(ctx context.Context, id string, expectedVersion int64) (int64, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	resp, err := r.Clients.Catalog.CancelEvent(grpcCtx, &catalogPb.CancelEventRequest{
+		EventId:         id,
+		ExpectedVersion: expectedVersion,
+	})
+	if err != nil {
+		return 0, handleGRPCError(err)
+	}
+
+	return resp.GetVersion(), nil
+}
+
+// CreateBooking is the resolver for the createBooking field.
+func (r *mutationResolver) CreateBooking(ctx context.Context, input model.CreateBookingInput) (*model.Booking, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return mapBooking(r.Clients.Booking.CreateBooking(grpcCtx, &bookingPb.CreateBookingRequest{
+		EventId:        input.EventID,
+		SeatNumbers:    input.SeatNumbers,
+		IdempotencyKey: input.IdempotencyKey,
+	}))
+}
+
+// ConfirmBooking is the resolver for the confirmBooking field.
+func (r *mutationResolver) ConfirmBooking(ctx context.Context, id string) (*model.Booking, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return mapBooking(r.Clients.Booking.ConfirmBooking(grpcCtx, &bookingPb.ConfirmBookingRequest{
+		BookingId: id,
+	}))
+}
+
+// CancelBooking is the resolver for the cancelBooking field.
+func (r *mutationResolver) CancelBooking(ctx context.Context, id string) (*model.Booking, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return mapBooking(r.Clients.Booking.CancelBooking(grpcCtx, &bookingPb.CancelBookingRequest{
+		BookingId: id,
+	}))
+}
+
+// AddEventSeats is the resolver for the addEventSeats field.
+func (r *mutationResolver) AddEventSeats(ctx context.Context, input model.AddEventSeatsInput) (int64, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	resp, err := r.Clients.Booking.AddEventSeats(grpcCtx, &bookingPb.AddEventSeatsRequest{
+		EventId:     input.EventID,
+		Quantity:    input.Quantity,
+		OperationId: input.OperationID,
+	})
+	if err != nil {
+		return 0, handleGRPCError(err)
+	}
+
+	return resp.GetInventoryVersion(), nil
+}
+
+// GetMe is the resolver for the getMe field.
+func (r *queryResolver) GetMe(ctx context.Context) (*model.GetMePayload, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	grpcReq := authPb.GetMeRequest{}
+	grpcResp, err := r.Clients.Auth.GetMe(grpcCtx, &grpcReq)
+	if err != nil {
+		return nil, handleGRPCError(err)
+	}
+
+	return &model.GetMePayload{
+		UserID:    grpcResp.GetUserId(),
+		Email:     grpcResp.GetEmail(),
+		Name:      grpcResp.GetName(),
+		Role:      grpcResp.GetRole(),
+		CreatedAt: grpcResp.GetCreatedAt(),
+	}, nil
+}
+
+// ListSessions is the resolver for the listSessions field.
+func (r *queryResolver) ListSessions(ctx context.Context) ([]*model.Session, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	grpcReq := authPb.ListSessionsRequest{}
+	grpcResp, err := r.Clients.Auth.ListSessions(grpcCtx, &grpcReq)
+	if err != nil {
+		return nil, handleGRPCError(err)
+	}
+
+	sessions := make([]*model.Session, 0, len(grpcResp.GetSessions()))
+	for _, session := range grpcResp.GetSessions() {
+		sessions = append(sessions, &model.Session{
+			SessionID:       session.GetSessionId(),
+			CreatedAtUnixMs: session.GetCreatedAtUnixMs(),
+		})
+	}
+
+	return sessions, nil
 }
 
 // GetEvent is the resolver for the getEvent field.
@@ -308,16 +439,18 @@ func (r *queryResolver) GetEvent(ctx context.Context, id string) (*model.Event, 
 	}
 
 	return &model.Event{
-		ID:             grpcResp.Event.Id,
-		Title:          grpcResp.Event.Title,
-		Description:    &grpcResp.Event.Description,
-		Venue:          grpcResp.Event.Venue,
+		ID:             grpcResp.GetEvent().GetId(),
+		Title:          grpcResp.GetEvent().GetTitle(),
+		Description:    &grpcResp.GetEvent().Description,
+		Venue:          grpcResp.GetEvent().GetVenue(),
 		EventDate:      parseDate,
-		TotalSeats:     grpcResp.Event.TotalSeats,
-		AvailableSeats: grpcResp.Event.AvailableSeats,
-		PriceMinor:     grpcResp.Event.PriceMinor,
-		Currency:       grpcResp.Event.Currency,
-		Version:        grpcResp.Event.Version,
+		TotalSeats:     grpcResp.GetEvent().GetTotalSeats(),
+		AvailableSeats: grpcResp.GetEvent().GetAvailableSeats(),
+		PriceMinor:     grpcResp.GetEvent().GetPriceMinor(),
+		Currency:       grpcResp.GetEvent().GetCurrency(),
+		Version:        grpcResp.GetEvent().GetVersion(),
+		InventoryReady: grpcResp.GetEvent().GetInventoryReady(),
+		Status:         grpcResp.GetEvent().GetStatus(),
 	}, nil
 }
 
@@ -346,52 +479,114 @@ func (r *queryResolver) ListEvents(ctx context.Context, input model.ListEventsIn
 			return nil, handleGRPCError(err)
 		}
 		events[i] = &model.Event{
-			ID:             event.Id,
-			Title:          event.Title,
+			ID:             event.GetId(),
+			Title:          event.GetTitle(),
 			Description:    &event.Description,
-			Venue:          event.Venue,
+			Venue:          event.GetVenue(),
 			EventDate:      parseDate,
-			TotalSeats:     event.TotalSeats,
-			AvailableSeats: event.AvailableSeats,
-			PriceMinor:     event.PriceMinor,
-			Currency:       event.Currency,
-			Version:        event.Version,
+			TotalSeats:     event.GetTotalSeats(),
+			AvailableSeats: event.GetAvailableSeats(),
+			PriceMinor:     event.GetPriceMinor(),
+			Currency:       event.GetCurrency(),
+			Version:        event.GetVersion(),
+			InventoryReady: event.GetInventoryReady(),
+			Status:         event.GetStatus(),
 		}
 	}
 
 	return &model.EventList{
 		Events:     events,
-		TotalCount: grpcResp.TotalCount,
-		Page:       grpcResp.Page,
-		PageSize:   grpcResp.PageSize,
+		TotalCount: grpcResp.GetTotalCount(),
+		Page:       grpcResp.GetPage(),
+		PageSize:   grpcResp.GetPageSize(),
 	}, nil
 }
 
-// GetMe is the resolver for the getMe field.
-func (r *queryResolver) GetMe(ctx context.Context) (*model.GetMePayload, error) {
-	accessToken, ok := ctx.Value("accessTokenKey").(string)
-	if !ok || accessToken == "" {
-		return nil, handleGRPCError(status.Error(codes.Unauthenticated, "authentication required"))
+// ManagedEvent is the resolver for the managedEvent field.
+func (r *queryResolver) ManagedEvent(ctx context.Context, id string) (*model.Event, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	grpcCtx := metadata.AppendToOutgoingContext(
-		ctx,
-		"authorization",
-		"Bearer "+accessToken,
-	)
+	grpcReq := catalogPb.GetEventRequest{
+		EventId: id,
+	}
 
-	grpcReq := authPb.GetMeRequest{}
-	grpcResp, err := r.Clients.Auth.GetMe(grpcCtx, &grpcReq)
+	grpcResp, err := r.Clients.Catalog.GetManagedEvent(grpcCtx, &grpcReq)
 	if err != nil {
 		return nil, handleGRPCError(err)
 	}
 
-	return &model.GetMePayload{
-		UserID:    grpcResp.UserId,
-		Email:     grpcResp.Email,
-		Name:      grpcResp.Name,
-		Role:      grpcResp.Role,
-		CreatedAt: grpcResp.CreatedAt,
+	parseDate, err := time.Parse(time.RFC3339, grpcResp.Event.EventDate)
+	if err != nil {
+		return nil, handleGRPCError(err)
+	}
+
+	return &model.Event{
+		ID:             grpcResp.GetEvent().GetId(),
+		Title:          grpcResp.GetEvent().GetTitle(),
+		Description:    &grpcResp.GetEvent().Description,
+		Venue:          grpcResp.GetEvent().GetVenue(),
+		EventDate:      parseDate,
+		TotalSeats:     grpcResp.GetEvent().GetTotalSeats(),
+		AvailableSeats: grpcResp.GetEvent().GetAvailableSeats(),
+		PriceMinor:     grpcResp.GetEvent().GetPriceMinor(),
+		Currency:       grpcResp.GetEvent().GetCurrency(),
+		Version:        grpcResp.GetEvent().GetVersion(),
+		InventoryReady: grpcResp.GetEvent().GetInventoryReady(),
+		Status:         grpcResp.GetEvent().GetStatus(),
+	}, nil
+}
+
+// Booking is the resolver for the booking field.
+func (r *queryResolver) Booking(ctx context.Context, id string) (*model.Booking, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return mapBooking(r.Clients.Booking.GetBooking(grpcCtx, &bookingPb.GetBookingRequest{
+		BookingId: id,
+	}))
+}
+
+// EventSeats is the resolver for the eventSeats field.
+func (r *queryResolver) EventSeats(ctx context.Context, eventID string, afterSeatNumber *int64, pageSize *int32) (*model.EventSeatsPage, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	req := &bookingPb.ListEventSeatsRequest{EventId: eventID}
+	if afterSeatNumber != nil {
+		req.AfterSeatNumber = *afterSeatNumber
+	}
+	if pageSize != nil {
+		req.PageSize = *pageSize
+	}
+
+	response, err := r.Clients.Booking.ListEventSeats(grpcCtx, req)
+	if err != nil {
+		return nil, handleGRPCError(err)
+	}
+
+	seats := make([]*model.EventSeat, 0, len(response.GetSeats()))
+	for _, seat := range response.GetSeats() {
+		seatStatus := model.EventSeatStatus(strings.TrimPrefix(seat.GetStatus().String(), "EVENT_SEAT_STATUS_"))
+		if !seatStatus.IsValid() {
+			return nil, handleGRPCError(status.Error(codes.Internal, "invalid seat status"))
+		}
+
+		seats = append(seats, &model.EventSeat{
+			SeatNumber: seat.GetSeatNumber(),
+			Status:     seatStatus,
+		})
+	}
+
+	return &model.EventSeatsPage{
+		Seats:               seats,
+		NextAfterSeatNumber: response.NextAfterSeatNumber,
 	}, nil
 }
 

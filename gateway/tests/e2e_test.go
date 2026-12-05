@@ -3,288 +3,35 @@ package tests
 import (
 	"bytes"
 	"context"
-	"database/sql"
+	"crypto/tls"
 	"encoding/json"
-	posgresPkg "eventix/pkg/postgres"
-	"fmt"
-	"log"
-	"net"
+	"eventix/pkg/helpers"
+	jwtTokens "eventix/pkg/jwt"
+	"eventix/pkg/kafkaevent"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"sort"
+	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/joho/godotenv"
+	"github.com/segmentio/kafka-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-type TestEnvironment struct {
-	PostgresContainer *postgres.PostgresContainer
-	AuthServiceCmd    *exec.Cmd
-	CatalogServiceCmd *exec.Cmd
-	GatewayCmd        *exec.Cmd
-	DB                *sql.DB
-	DSN               string
-	GatewayURL        string
-}
-
-func repoRoot(t *testing.T) string {
+func publishMalformedInventory(t *testing.T, broker string, config *tls.Config) {
 	t.Helper()
-
-	dir, err := os.Getwd()
-	require.NoError(t, err)
-
-	for i := 0; i < 10; i++ {
-		if _, err := os.Stat(filepath.Join(dir, ".gitignore")); err == nil {
-			return dir
-		}
-
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
+	transport := &kafka.Transport{TLS: config}
+	defer transport.CloseIdleConnections()
+	writer := &kafka.Writer{
+		Addr: kafka.TCP(broker), Topic: kafkaevent.BookingInventoryTopic,
+		BatchSize: 1, RequiredAcks: kafka.RequireAll, Transport: transport,
 	}
-
-	t.Fatal("repo root not found (.gitignore marker)")
-	return ""
-}
-
-func buildBinary(t *testing.T, dir, out string) string {
-	t.Helper()
-
-	if runtime.GOOS == "windows" {
-		out += ".exe"
-	}
-	bin := filepath.Join(t.TempDir(), out)
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	cmd.Dir = dir
-	outBytes, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build failed: %s", string(outBytes))
-
-	return bin
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close()
-
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-func waitReady(t *testing.T, addr string, timeout time.Duration) {
-	t.Helper()
-
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
-		if err == nil {
-			conn.Close()
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("service on %s did not become ready in %s", addr, timeout)
-}
-
-func killCmd(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-}
-
-func envDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}
-
-func setupTestEnvironment(t *testing.T) *TestEnvironment {
-	t.Helper()
-
-	rootDir := repoRoot(t)
-
-	if err := godotenv.Load(filepath.Join(rootDir, ".env")); err != nil {
-		log.Println(" .env file not found, using environment variables")
-	}
-
-	dbNameTest := envDefault("DB_NAME_TEST", "eventix_test")
-	dbPasswordTest := envDefault("DB_PASSWORD_TEST", "test-password")
-	dbUserTest := envDefault("DB_USER_TEST", "testuser")
-
-	jwtSecretTest := "test-secret"
-	jwtAccessExpTest := "15m"
-	jwtRefreshExpTest := "60m"
-
-	authPort := freePort(t)
-	catalogPort := freePort(t)
-	gatewayPort := freePort(t)
-
-	ctx := context.Background()
-
-	postgresContainer, err := postgres.Run(ctx,
-		"postgres:15-alpine",
-		postgres.WithDatabase(dbNameTest),
-		postgres.WithUsername(dbUserTest),
-		postgres.WithPassword(dbPasswordTest),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(30*time.Second),
-		),
-	)
-	require.NoError(t, err, "failed to start postgres container")
-
-	host, err := postgresContainer.Host(ctx)
-	require.NoError(t, err)
-
-	mappedPort, err := postgresContainer.MappedPort(ctx, "5432")
-	require.NoError(t, err)
-
-	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable", host, mappedPort.Num(), dbUserTest, dbPasswordTest, dbNameTest)
-
-	db, err := posgresPkg.NewPostgresDB(dsn)
-	require.NoError(t, err, "failed to connect to test database")
-
-	applyMigrations(t, db)
-
-	authBin := buildBinary(t, filepath.Join(rootDir, "services", "auth", "cmd"), "auth-service")
-	catalogBin := buildBinary(t, filepath.Join(rootDir, "services", "catalog", "cmd"), "catalog-service")
-	gatewayBin := buildBinary(t, filepath.Join(rootDir, "gateway", "cmd"), "gateway")
-
-	dbEnv := []string{
-		"DB_HOST=" + host,
-		fmt.Sprintf("DB_PORT=%d", mappedPort.Num()),
-		"DB_USER=" + dbUserTest,
-		"DB_PASSWORD=" + dbPasswordTest,
-		"DB_NAME=" + dbNameTest,
-	}
-
-	authEnv := append(append([]string{}, dbEnv...),
-		"JWT_SECRET="+jwtSecretTest,
-		fmt.Sprintf("AUTH_GRPC_PORT=%d", authPort),
-		"JWT_ACCESS_TOKEN_EXPIRATION="+jwtAccessExpTest,
-		"JWT_REFRESH_TOKEN_EXPIRATION="+jwtRefreshExpTest,
-	)
-
-	authCmd := exec.Command(authBin)
-	authCmd.Dir = rootDir
-	authCmd.Stdout = os.Stdout
-	authCmd.Stderr = os.Stderr
-	authCmd.Env = append(os.Environ(), authEnv...)
-
-	require.NoError(t, authCmd.Start(), "failed to start auth service")
-	waitReady(t, fmt.Sprintf("127.0.0.1:%d", authPort), 30*time.Second)
-
-	catalogEnv := append(append([]string{}, dbEnv...),
-		"JWT_SECRET="+jwtSecretTest,
-		fmt.Sprintf("CATALOG_GRPC_PORT=%d", catalogPort),
-	)
-
-	catalogCmd := exec.Command(catalogBin)
-	catalogCmd.Dir = rootDir
-	catalogCmd.Stdout = os.Stdout
-	catalogCmd.Stderr = os.Stderr
-	catalogCmd.Env = append(os.Environ(), catalogEnv...)
-
-	require.NoError(t, catalogCmd.Start(), "failed to start catalog service")
-	waitReady(t, fmt.Sprintf("127.0.0.1:%d", catalogPort), 30*time.Second)
-
-	gatewayCmd := exec.Command(gatewayBin)
-	gatewayCmd.Dir = rootDir
-	gatewayCmd.Stdout = os.Stdout
-	gatewayCmd.Stderr = os.Stderr
-	gatewayCmd.Env = append(os.Environ(),
-		"JWT_SECRET="+jwtSecretTest,
-		fmt.Sprintf("GATEWAY_PORT=%d", gatewayPort),
-		fmt.Sprintf("AUTH_SERVICE_ADDR=127.0.0.1:%d", authPort), // было: authServicePort, где никто не слушал
-		fmt.Sprintf("CATALOG_SERVICE_ADDR=127.0.0.1:%d", catalogPort),
-	)
-
-	require.NoError(t, gatewayCmd.Start(), "failed to start gateway")
-	waitReady(t, fmt.Sprintf("127.0.0.1:%d", gatewayPort), 30*time.Second)
-
-	return &TestEnvironment{
-		PostgresContainer: postgresContainer,
-		AuthServiceCmd:    authCmd,
-		CatalogServiceCmd: catalogCmd,
-		GatewayCmd:        gatewayCmd,
-		DB:                db,
-		DSN:               dsn,
-		GatewayURL:        fmt.Sprintf("http://127.0.0.1:%d", gatewayPort),
-	}
-}
-
-func (te *TestEnvironment) Cleanup(t *testing.T) {
-	killCmd(te.GatewayCmd)
-	killCmd(te.CatalogServiceCmd)
-	killCmd(te.AuthServiceCmd)
-
-	if te.DB != nil {
-		_ = te.DB.Close()
-	}
-
-	if te.PostgresContainer != nil {
-		if err := te.PostgresContainer.Terminate(context.Background()); err != nil {
-			t.Logf("warning: failed to terminate postgres container: %v", err)
-		}
-	}
-}
-
-func applyMigrations(t *testing.T, db *sql.DB) {
-	t.Helper()
-
-	migrationsDir := filepath.Join(repoRoot(t), "migrations")
-
-	tables := []string{"users", "refresh_tokens", "events", "bookings"}
-	for _, table := range tables {
-		_, err := db.Exec(fmt.Sprintf("DROP TABLE IF EXISTS %s CASCADE", table))
-		if err != nil {
-			t.Logf("Warning: failed to drop %s: %v", table, err)
-		}
-	}
-
-	entries, err := os.ReadDir(migrationsDir)
-	if err != nil {
-		t.Fatalf("read migrations dir: %v", err)
-	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	if len(names) == 0 {
-		t.Fatal("no .up.sql migrations found")
-	}
-
-	for _, n := range names {
-		body, err := os.ReadFile(filepath.Join(migrationsDir, n))
-		if err != nil {
-			t.Fatalf("read %s: %v", n, err)
-		}
-		if _, err := db.Exec(string(body)); err != nil {
-			t.Fatalf("apply migration %s: %v", n, err)
-		}
-	}
+	defer func() { assert.NoError(t, writer.Close()) }()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	require.NoError(t, writer.WriteMessages(ctx, kafka.Message{Value: []byte("malformed")}))
 }
 
 type GraphQLRequest struct {
@@ -353,14 +100,13 @@ func registerTest(t *testing.T, gatewayURL, email, password, name string) GraphQ
 }
 
 func TestE2E_RegisterLoginRefreshAndLogout_Success(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	gatewayURL := startAuthGateway(t)
 
 	email := "e2e-test@example.com"
 	password := "uniquepassword"
 	name := "New user"
 
-	resp := registerTest(t, env.GatewayURL, email, password, name)
+	resp := registerTest(t, gatewayURL, email, password, name)
 	require.Empty(t, resp.Errors, "register failed: %+v", resp.Errors)
 	require.NotNil(t, resp.Data, "register returned nil data")
 
@@ -381,7 +127,7 @@ func TestE2E_RegisterLoginRefreshAndLogout_Success(t *testing.T) {
 		},
 	}
 
-	resp = executeGraphQLWithToken(t, env.GatewayURL, loginQuery, loginVars, "")
+	resp = executeGraphQLWithToken(t, gatewayURL, loginQuery, loginVars, "")
 	require.Empty(t, resp.Errors, "login failed: %+v", resp.Errors)
 	require.NotNil(t, resp.Data, "login returned nil data")
 
@@ -397,17 +143,32 @@ func TestE2E_RegisterLoginRefreshAndLogout_Success(t *testing.T) {
 
 	refreshQuery := `
 		mutation RefreshToken($input: RefreshTokenInput!) {
-			refreshToken(input: $input) { accessToken expiresIn }
+			refreshToken(input: $input) { accessToken refreshToken expiresIn }
 		}
 	`
 	refreshVars := map[string]interface{}{
 		"input": map[string]interface{}{"refreshToken": refreshToken},
 	}
-	resp = executeGraphQLWithToken(t, env.GatewayURL, refreshQuery, refreshVars, "")
+	resp = executeGraphQLWithToken(t, gatewayURL, refreshQuery, refreshVars, "")
 	require.Empty(t, resp.Errors)
 	payload := resp.Data.(map[string]interface{})["refreshToken"].(map[string]interface{})
+	rotatedRefresh, ok := payload["refreshToken"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, rotatedRefresh)
+	assert.NotEqual(t, refreshToken, rotatedRefresh)
 	assert.NotEmpty(t, payload["accessToken"])
 	assert.Equal(t, float64(900), payload["expiresIn"])
+
+	secondRefreshVars := map[string]interface{}{
+		"input": map[string]interface{}{"refreshToken": rotatedRefresh},
+	}
+	resp = executeGraphQLWithToken(t, gatewayURL, refreshQuery, secondRefreshVars, "")
+	require.Empty(t, resp.Errors)
+	latest := resp.Data.(map[string]interface{})["refreshToken"].(map[string]interface{})
+	latestRefresh, ok := latest["refreshToken"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, latestRefresh)
+	assert.NotEqual(t, rotatedRefresh, latestRefresh)
 
 	logoutQuery := `
 		mutation Logout($refreshToken: String!) {
@@ -416,32 +177,36 @@ func TestE2E_RegisterLoginRefreshAndLogout_Success(t *testing.T) {
 	`
 
 	logoutVars := map[string]interface{}{
-		"refreshToken": refreshToken,
+		"refreshToken": latestRefresh,
 	}
 
-	resp = executeGraphQLWithToken(t, env.GatewayURL, logoutQuery, logoutVars, "")
+	resp = executeGraphQLWithToken(t, gatewayURL, logoutQuery, logoutVars, "")
 	require.Empty(t, resp.Errors, "logout failed: %+v", resp.Errors)
 	require.NotNil(t, resp.Data, "logout returned nil data")
 
-	resp = executeGraphQLWithToken(t, env.GatewayURL, refreshQuery, refreshVars, "")
+	resp = executeGraphQLWithToken(t, gatewayURL, refreshQuery, refreshVars, "")
+	require.Len(t, resp.Errors, 1)
+	assert.Equal(t, "UNAUTHORIZED", resp.Errors[0].Extensions["code"])
+	resp = executeGraphQLWithToken(t, gatewayURL, refreshQuery, map[string]interface{}{
+		"input": map[string]interface{}{"refreshToken": latestRefresh},
+	}, "")
 	require.Len(t, resp.Errors, 1)
 	assert.Equal(t, "UNAUTHORIZED", resp.Errors[0].Extensions["code"])
 }
 
 func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	gatewayURL := startAuthGateway(t)
 
 	t.Run("RegisterError_EmptyEmail", func(t *testing.T) {
 		email := ""
 		password := "uniquepassword"
 		name := "New user"
 
-		resp := registerTest(t, env.GatewayURL, email, password, name)
+		resp := registerTest(t, gatewayURL, email, password, name)
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "invalid email format", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "BAD_REQUEST", err)
@@ -452,11 +217,11 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 		password := ""
 		name := "New user"
 
-		resp := registerTest(t, env.GatewayURL, email, password, name)
+		resp := registerTest(t, gatewayURL, email, password, name)
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "password must be at least 10 characters", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "BAD_REQUEST", err)
@@ -467,11 +232,11 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 		password := "password1234567"
 		name := ""
 
-		resp := registerTest(t, env.GatewayURL, email, password, name)
+		resp := registerTest(t, gatewayURL, email, password, name)
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "name is required", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "BAD_REQUEST", err)
@@ -482,15 +247,15 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 		password := "password1234567"
 		name := "User"
 
-		resp := registerTest(t, env.GatewayURL, email, password, name)
+		resp := registerTest(t, gatewayURL, email, password, name)
 		require.Empty(t, resp.Errors)
 		require.NotNil(t, resp.Data)
 
-		resp = registerTest(t, env.GatewayURL, email, password, name)
+		resp = registerTest(t, gatewayURL, email, password, name)
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "unable to create account", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "BAD_REQUEST", err)
@@ -501,7 +266,7 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 		password := "password1234567"
 		name := "CommonUser"
 
-		resp := registerTest(t, env.GatewayURL, email, password, name)
+		resp := registerTest(t, gatewayURL, email, password, name)
 		require.Empty(t, resp.Errors)
 		require.NotNil(t, resp.Data)
 
@@ -522,11 +287,11 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 			},
 		}
 
-		resp = executeGraphQLWithToken(t, env.GatewayURL, loginQuery, loginVars, "")
+		resp = executeGraphQLWithToken(t, gatewayURL, loginQuery, loginVars, "")
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "invalid credentials", resp.Errors[0].Message)
+		assert.Equal(t, "Authentication required or invalid credentials", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "UNAUTHORIZED", err)
@@ -537,7 +302,7 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 		password := "password1234567"
 		name := "CommonUser"
 
-		resp := registerTest(t, env.GatewayURL, email, password, name)
+		resp := registerTest(t, gatewayURL, email, password, name)
 		require.Empty(t, resp.Errors)
 		require.NotNil(t, resp.Data)
 
@@ -558,14 +323,34 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 			},
 		}
 
-		resp = executeGraphQLWithToken(t, env.GatewayURL, loginQuery, loginVars, "")
+		resp = executeGraphQLWithToken(t, gatewayURL, loginQuery, loginVars, "")
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "invalid credentials", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
-		assert.Equal(t, "UNAUTHORIZED", err)
+		assert.Equal(t, "BAD_REQUEST", err)
+	})
+
+	t.Run("LoginError_RateLimit", func(t *testing.T) {
+		const query = `mutation($input: LoginInput!) { login(input: $input) { accessToken } }`
+		login := func(email string) GraphQLResponse {
+			return executeGraphQLWithToken(t, gatewayURL, query, map[string]interface{}{
+				"input": map[string]interface{}{"email": email, "password": "wrong-password"},
+			}, "")
+		}
+		for i := 0; i < 5; i++ {
+			resp := login("limited-login@example.test")
+			require.Len(t, resp.Errors, 1)
+			assert.Equal(t, "UNAUTHORIZED", resp.Errors[0].Extensions["code"])
+		}
+		limited := login("LIMITED-LOGIN@example.test")
+		require.Len(t, limited.Errors, 1)
+		assert.Equal(t, "RESOURCE_EXHAUSTED", limited.Errors[0].Extensions["code"])
+		other := login("different-login@example.test")
+		require.Len(t, other.Errors, 1)
+		assert.Equal(t, "UNAUTHORIZED", other.Errors[0].Extensions["code"])
 	})
 
 	t.Run("LogoutError_InvalidRefreshToken", func(t *testing.T) {
@@ -579,18 +364,18 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 			"refreshToken": "refreshToken-123-uytt-1",
 		}
 
-		resp := executeGraphQLWithToken(t, env.GatewayURL, logoutQuery, logoutVars, "")
+		resp := executeGraphQLWithToken(t, gatewayURL, logoutQuery, logoutVars, "")
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "invalid refresh token", resp.Errors[0].Message)
+		assert.Equal(t, "Authentication required or invalid credentials", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "UNAUTHORIZED", err)
 	})
 }
 
-func catalogAdminAccessToken(t *testing.T, env *TestEnvironment) string {
+func catalogAdminAccessToken(t *testing.T, env e2eGateway) string {
 	t.Helper()
 
 	email := "catalog-admin@example.com"
@@ -656,9 +441,221 @@ func createTestEvent(t *testing.T, gatewayURL, accessToken, title, description, 
 	return resp
 }
 
+func requireHealthStatus(t *testing.T, gatewayURL, path string, want int) {
+	t.Helper()
+	client := &http.Client{Timeout: 2 * time.Second}
+	require.Eventually(t, func() bool {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gatewayURL+path, nil)
+		if err != nil {
+			return false
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == want
+	}, 10*time.Second, 100*time.Millisecond, "%s should return %d", path, want)
+}
+
+func TestE2E_BookingFlow(t *testing.T) {
+	db, backendEnv := startE2EStorage(t)
+	identity := helpers.NewTestKafkaTLS(t)
+	broker := helpers.StartTestKafka(t, identity, kafkaevent.CatalogEventsTopic, kafkaevent.BookingInventoryTopic)
+	publishMalformedInventory(t, broker, identity.Config)
+	kafkaEnv := e2eKafkaEnv(broker, identity)
+	authAddr := startE2EAuth(t, backendEnv)
+	catalogAddr := startE2ECatalog(t, backendEnv, kafkaEnv)
+	bookingAddr, stopBooking := startE2EProcess(t, "booking", "services/booking/cmd", "BOOKING_GRPC_PORT", slices.Concat(backendEnv, kafkaEnv))
+	env := e2eGateway{DB: db, GatewayURL: startE2EGateway(t, authAddr, catalogAddr, bookingAddr)}
+	requireHealthStatus(t, env.GatewayURL, "/livez", http.StatusNoContent)
+	requireHealthStatus(t, env.GatewayURL, "/readyz", http.StatusNoContent)
+	adminToken := catalogAdminAccessToken(t, env)
+	buyer := registerTest(t, env.GatewayURL, "booking-buyer@example.com", "testpassword123", "Buyer")
+	require.Empty(t, buyer.Errors)
+	buyerToken := buyer.Data.(map[string]interface{})["register"].(map[string]interface{})["accessToken"].(string)
+
+	created := createTestEvent(t, env.GatewayURL, adminToken,
+		"Booking E2E", "Book your seat", "Hall", time.Now().Add(time.Hour).Format(time.RFC3339), 2, 1500)
+	require.Empty(t, created.Errors)
+	event := created.Data.(map[string]interface{})["createEvent"].(map[string]interface{})
+	eventID := event["id"].(string)
+	assert.Equal(t, float64(0), event["availableSeats"])
+
+	execute := func(query string, variables map[string]interface{}, token string) map[string]interface{} {
+		t.Helper()
+		resp := executeGraphQLWithToken(t, env.GatewayURL, query, variables, token)
+		require.Empty(t, resp.Errors, "GraphQL query %s", query)
+		require.NotNil(t, resp.Data)
+		return resp.Data.(map[string]interface{})
+	}
+	awaitInventory := func(total, available, held, sold int64) {
+		t.Helper()
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
+			var version, totalSeats, availableSeats, heldSeats, soldSeats int64
+			err := env.DB.QueryRowContext(t.Context(), `
+				SELECT inventory_version, total_seats, available_seats, held_seats, sold_seats
+				  FROM events WHERE id = $1
+			`, eventID).Scan(&version, &totalSeats, &availableSeats, &heldSeats, &soldSeats)
+			if assert.NoError(check, err) {
+				assert.Positive(check, version)
+				assert.Equal(check, []int64{total, available, held, sold},
+					[]int64{totalSeats, availableSeats, heldSeats, soldSeats})
+			}
+		}, 30*time.Second, 200*time.Millisecond)
+	}
+	awaitInventory(2, 2, 0, 0)
+
+	var quarantined int
+	require.NoError(t, env.DB.QueryRowContext(t.Context(), `
+		SELECT count(*) FROM kafka_quarantine
+		WHERE consumer_group = 'catalog-inventory' AND topic = 'booking.inventory.v1'
+		  AND message_offset = 0 AND payload = $1
+	`, []byte("malformed")).Scan(&quarantined))
+	assert.Equal(t, 1, quarantined)
+
+	published := execute(`mutation($id: ID!, $version: Int64!) {
+		publishEvent(id: $id, expectedVersion: $version)
+	}`, map[string]interface{}{"id": eventID, "version": event["version"]}, adminToken)
+	assert.Equal(t, float64(2), published["publishEvent"])
+
+	addSeats := `mutation($input: AddEventSeatsInput!) { addEventSeats(input: $input) }`
+	addInput := map[string]interface{}{"input": map[string]interface{}{
+		"eventId": eventID, "quantity": 1, "operationId": uuid.NewString(),
+	}}
+	forbidden := executeGraphQLWithToken(t, env.GatewayURL, addSeats, addInput, buyerToken)
+	require.Len(t, forbidden.Errors, 1)
+	assert.Equal(t, "FORBIDDEN", forbidden.Errors[0].Extensions["code"])
+	added := execute(addSeats, addInput, adminToken)
+	assert.Equal(t, added, execute(addSeats, addInput, adminToken))
+	awaitInventory(3, 3, 0, 0)
+
+	eventVars := map[string]interface{}{"id": eventID}
+	seatsQuery := `query($id: ID!, $after: Int64, $size: Int) {
+		eventSeats(eventId: $id, afterSeatNumber: $after, pageSize: $size) {
+			seats { seatNumber status }
+			nextAfterSeatNumber
+		}
+	}`
+	seatPage := func(vars map[string]interface{}) map[string]interface{} {
+		t.Helper()
+		return execute(seatsQuery, vars, buyerToken)["eventSeats"].(map[string]interface{})
+	}
+	firstPage := seatPage(map[string]interface{}{"id": eventID, "size": 2})
+	require.Len(t, firstPage["seats"], 2)
+	require.Equal(t, float64(2), firstPage["nextAfterSeatNumber"])
+	lastPage := seatPage(map[string]interface{}{"id": eventID, "after": firstPage["nextAfterSeatNumber"], "size": 2})
+	assert.Equal(t, []interface{}{map[string]interface{}{"seatNumber": float64(3), "status": "AVAILABLE"}}, lastPage["seats"])
+	assert.Nil(t, lastPage["nextAfterSeatNumber"])
+	emptyPage := seatPage(map[string]interface{}{"id": eventID, "after": 3, "size": 2})
+	require.Empty(t, emptyPage["seats"])
+	assert.Nil(t, emptyPage["nextAfterSeatNumber"])
+
+	seats := seatPage(eventVars)["seats"].([]interface{})
+	require.Len(t, seats, 3)
+	assert.Equal(t, map[string]interface{}{"seatNumber": float64(3), "status": "AVAILABLE"}, seats[2])
+
+	createBooking := `mutation($input: CreateBookingInput!) {
+		createBooking(input: $input) { id status totalAmountMinor seatNumbers }
+	}`
+	hold := func(seat int) map[string]interface{} {
+		t.Helper()
+		variables := map[string]interface{}{"input": map[string]interface{}{
+			"eventId": eventID, "seatNumbers": []int{seat}, "idempotencyKey": uuid.NewString(),
+		}}
+		booking := execute(createBooking, variables, buyerToken)["createBooking"].(map[string]interface{})
+		assert.Equal(t, booking, execute(createBooking, variables, buyerToken)["createBooking"])
+		assert.Equal(t, "HELD", booking["status"])
+		assert.Equal(t, float64(1500), booking["totalAmountMinor"])
+		assert.Equal(t, []interface{}{float64(seat)}, booking["seatNumbers"])
+		return map[string]interface{}{"id": booking["id"]}
+	}
+
+	firstBooking := hold(1)
+	bookingQuery := `query($id: ID!) { booking(id: $id) { status } }`
+	assert.Equal(t, map[string]interface{}{"status": "HELD"}, execute(bookingQuery, firstBooking, buyerToken)["booking"])
+	otherUser := executeGraphQLWithToken(t, env.GatewayURL, bookingQuery, firstBooking, adminToken)
+	require.Len(t, otherUser.Errors, 1)
+	assert.Equal(t, "NOT_FOUND", otherUser.Errors[0].Extensions["code"])
+	awaitInventory(3, 2, 1, 0)
+
+	confirmed := execute(`mutation($id: ID!) { confirmBooking(id: $id) { status } }`, firstBooking, buyerToken)
+	assert.Equal(t, map[string]interface{}{"status": "CONFIRMED"}, confirmed["confirmBooking"])
+	awaitInventory(3, 2, 0, 1)
+
+	secondBooking := hold(3)
+	awaitInventory(3, 1, 1, 1)
+	cancelled := execute(`mutation($id: ID!) { cancelBooking(id: $id) { status } }`, secondBooking, buyerToken)
+	assert.Equal(t, map[string]interface{}{"status": "CANCELLED"}, cancelled["cancelBooking"])
+	awaitInventory(3, 2, 0, 1)
+
+	seats = seatPage(eventVars)["seats"].([]interface{})
+	require.Len(t, seats, 3)
+	assert.Equal(t, map[string]interface{}{"seatNumber": float64(1), "status": "SOLD"}, seats[0])
+	assert.Equal(t, map[string]interface{}{"seatNumber": float64(3), "status": "AVAILABLE"}, seats[2])
+	projected := execute(`query($id: ID!) { getEvent(id: $id) { availableSeats inventoryReady } }`, eventVars, "")
+	assert.Equal(t, map[string]interface{}{"availableSeats": float64(2), "inventoryReady": true}, projected["getEvent"])
+
+	t.Run("RevokeSessionAcrossServices", func(t *testing.T) {
+		first, err := jwtTokens.ValidateAccessToken(buyerToken, e2eJWTSecret)
+		require.NoError(t, err)
+		login := executeGraphQLWithToken(t, env.GatewayURL,
+			`mutation($input: LoginInput!) { login(input: $input) { accessToken } }`,
+			map[string]interface{}{
+				"input": map[string]interface{}{"email": "booking-buyer@example.com", "password": "testpassword123"},
+			}, "")
+		require.Empty(t, login.Errors)
+		secondToken := login.Data.(map[string]interface{})["login"].(map[string]interface{})["accessToken"].(string)
+		sessions := executeGraphQLWithToken(t, env.GatewayURL,
+			`query { listSessions { sessionId } }`, nil, secondToken)
+		require.Empty(t, sessions.Errors)
+		assert.Len(t, sessions.Data.(map[string]interface{})["listSessions"], 2)
+
+		revokeQuery := `mutation($id: ID!) { revokeSession(id: $id) }`
+		for _, token := range []string{adminToken, secondToken} {
+			revoked := executeGraphQLWithToken(t, env.GatewayURL, revokeQuery,
+				map[string]interface{}{"id": first.SessionID}, token)
+			require.Empty(t, revoked.Errors)
+			assert.Equal(t, true, revoked.Data.(map[string]interface{})["revokeSession"])
+			if token == adminToken {
+				stillOwner := executeGraphQLWithToken(t, env.GatewayURL, bookingQuery, firstBooking, buyerToken)
+				require.Empty(t, stillOwner.Errors, "another account must not revoke the buyer's session")
+			}
+		}
+
+		for _, tc := range []struct {
+			query string
+			vars  map[string]interface{}
+		}{
+			{`query { getMe { userId } }`, nil},
+			{bookingQuery, firstBooking},
+			{`mutation($id: ID!) { publishEvent(id: $id, expectedVersion: 1) }`, eventVars},
+		} {
+			resp := executeGraphQLWithToken(t, env.GatewayURL, tc.query, tc.vars, buyerToken)
+			require.Len(t, resp.Errors, 1, tc.query)
+			assert.Equal(t, "UNAUTHORIZED", resp.Errors[0].Extensions["code"], tc.query)
+		}
+
+		originalRefresh := buyer.Data.(map[string]interface{})["register"].(map[string]interface{})["refreshToken"].(string)
+		refresh := executeGraphQLWithToken(t, env.GatewayURL,
+			`mutation($input: RefreshTokenInput!) { refreshToken(input: $input) { accessToken } }`,
+			map[string]interface{}{"input": map[string]interface{}{"refreshToken": originalRefresh}}, "")
+		require.Len(t, refresh.Errors, 1)
+		assert.Equal(t, "UNAUTHORIZED", refresh.Errors[0].Extensions["code"])
+
+		remaining := executeGraphQLWithToken(t, env.GatewayURL, bookingQuery, firstBooking, secondToken)
+		require.Empty(t, remaining.Errors)
+	})
+
+	t.Run("Readiness reflects Booking availability", func(t *testing.T) {
+		stopBooking()
+		requireHealthStatus(t, env.GatewayURL, "/readyz", http.StatusServiceUnavailable)
+		requireHealthStatus(t, env.GatewayURL, "/livez", http.StatusNoContent)
+	})
+}
+
 func TestE2E_CreateAndUpdateAndDeleteEvent_Success(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	env := startCatalogGateway(t)
 	accessToken := catalogAdminAccessToken(t, env)
 
 	title := "Test Event"
@@ -700,8 +697,8 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Success(t *testing.T) {
 	assert.Equal(t, description, createDescription)
 	assert.Equal(t, venue, createVenue)
 	assert.Equal(t, eventDate, createEventDate)
-	assert.Equal(t, totalSeats, int(createTotalSeats))
-	assert.Equal(t, totalSeats, int(createAvailableSeats))
+	assert.Equal(t, 0, int(createTotalSeats))
+	assert.Equal(t, 0, int(createAvailableSeats))
 	assert.Equal(t, float64(price), createPrice)
 	assert.Equal(t, "RUB", createEventData["currency"])
 	assert.Equal(t, float64(1), createEventData["version"])
@@ -727,10 +724,9 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Success(t *testing.T) {
 		"id": createID,
 		"input": map[string]interface{}{
 			"title":           "New incredible show.....",
-			"totalSeats":      1000,
 			"priceMinor":      12000,
 			"expectedVersion": 1,
-			"updateMask":      []string{"title", "totalSeats", "priceMinor"},
+			"updateMask":      []string{"title", "priceMinor"},
 		},
 	}
 
@@ -766,8 +762,8 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Success(t *testing.T) {
 	assert.Equal(t, description, updateDescription)
 	assert.Equal(t, venue, updateVenue)
 	assert.Equal(t, eventDate, updateEventDate)
-	assert.Equal(t, 1000, int(updateTotalSeats))
-	assert.Equal(t, 1000, int(updateAvailableSeats))
+	assert.Equal(t, 0, int(updateTotalSeats))
+	assert.Equal(t, 0, int(updateAvailableSeats))
 	assert.Equal(t, float64(12000), updatePrice)
 	assert.Equal(t, float64(2), updateEventData["version"])
 
@@ -799,8 +795,8 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Success(t *testing.T) {
 	require.True(t, deleteEventData, "deleteEventData must be true: %v", data)
 
 	getEventQuery := `
-		query GetEvent($id: ID!) {
-			getEvent(id: $id) {
+		query GetDeletedEvent($id: ID!) {
+			managedEvent(id: $id) {
 				id
     			title
     			description
@@ -819,19 +815,18 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Success(t *testing.T) {
 		"id": createID,
 	}
 
-	resp = executeGraphQLWithToken(t, env.GatewayURL, getEventQuery, getEventVars, "")
+	resp = executeGraphQLWithToken(t, env.GatewayURL, getEventQuery, getEventVars, accessToken)
 	require.NotEmpty(t, resp.Errors, "getEvent must failed")
 	require.Nil(t, resp.Data, "getEvent must returned nil data")
 
-	assert.Equal(t, "event not found", resp.Errors[0].Message)
+	assert.Equal(t, "Resource not found", resp.Errors[0].Message)
 	err, ok := resp.Errors[0].Extensions["code"].(string)
 	require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 	assert.Equal(t, "NOT_FOUND", err)
 }
 
 func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	env := startCatalogGateway(t)
 	accessToken := catalogAdminAccessToken(t, env)
 
 	t.Run("CreateEventError_EmptyTitle", func(t *testing.T) {
@@ -846,7 +841,7 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "title is required", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "BAD_REQUEST", err)
@@ -868,7 +863,7 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "event title already exists", resp.Errors[0].Message)
+		assert.Equal(t, "The operation conflicts with current state", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "CONFLICT", err)
@@ -917,10 +912,9 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 			"id": createID,
 			"input": map[string]interface{}{
 				"title":           "New incredible show.....",
-				"totalSeats":      1000,
 				"priceMinor":      12000,
 				"expectedVersion": 1,
-				"updateMask":      []string{"title", "totalseats", "priceMinor"},
+				"updateMask":      []string{"title", "totalSeats", "priceMinor"},
 			},
 		}
 
@@ -928,7 +922,7 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "totalseats is not a valid EventField", resp.Errors[0].Message)
+		assert.Equal(t, "totalSeats is not a valid EventField", resp.Errors[0].Message)
 	})
 
 	t.Run("UpdateEventError_InvalidEventID", func(t *testing.T) {
@@ -953,10 +947,9 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 			"id": "id-1234-uufd-5",
 			"input": map[string]interface{}{
 				"title":           "New incredible show.....",
-				"totalSeats":      1000,
 				"priceMinor":      12000,
 				"expectedVersion": 1,
-				"updateMask":      []string{"title", "totalSeats", "priceMinor"},
+				"updateMask":      []string{"title", "priceMinor"},
 			},
 		}
 
@@ -964,7 +957,7 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "invalid event id format", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "BAD_REQUEST", err)
@@ -986,16 +979,46 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 		require.NotEmpty(t, resp.Errors)
 		require.Nil(t, resp.Data)
 
-		assert.Equal(t, "event not found", resp.Errors[0].Message)
+		assert.Equal(t, "Resource not found", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "NOT_FOUND", err)
 	})
+
+	t.Run("RoleDowngradeRejectsExistingAdminToken", func(t *testing.T) {
+		result, err := env.DB.ExecContext(t.Context(), "UPDATE users SET role = 'user' WHERE email = $1", "catalog-admin@example.com")
+		require.NoError(t, err)
+		rows, err := result.RowsAffected()
+		require.NoError(t, err)
+		require.EqualValues(t, 1, rows)
+
+		resp := createTestEvent(t, env.GatewayURL, accessToken, "After downgrade", "Description",
+			"Hall", time.Now().Add(time.Hour).Format(time.RFC3339), 2, 1500)
+		require.Len(t, resp.Errors, 1)
+		assert.Nil(t, resp.Data)
+		assert.Equal(t, "Access denied", resp.Errors[0].Message)
+		assert.Equal(t, map[string]interface{}{"code": "FORBIDDEN"}, resp.Errors[0].Extensions)
+	})
+}
+
+func publishEmptyTestEvent(t *testing.T, env e2eGateway, token, id string) {
+	t.Helper()
+	// These catalog-only tests simulate Booking's initial empty inventory snapshot.
+	result, err := env.DB.ExecContext(t.Context(), `UPDATE events SET inventory_version = 1 WHERE id = $1 AND status = 'DRAFT'`, id)
+	require.NoError(t, err)
+	rows, err := result.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), rows)
+
+	resp := executeGraphQLWithToken(t, env.GatewayURL, `mutation($id: ID!) {
+		publishEvent(id: $id, expectedVersion: 1)
+	}`, map[string]interface{}{"id": id}, token)
+	require.Empty(t, resp.Errors)
+	require.Equal(t, float64(2), resp.Data.(map[string]interface{})["publishEvent"])
 }
 
 func TestE2E_GetEventAndListEvents_Success(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	env := startCatalogGateway(t)
 	accessToken := catalogAdminAccessToken(t, env)
 
 	createdEvents := make(map[string]struct {
@@ -1003,7 +1026,6 @@ func TestE2E_GetEventAndListEvents_Success(t *testing.T) {
 		description string
 		venue       string
 		eventDate   string
-		totalSeats  int
 		price       int
 	})
 
@@ -1014,11 +1036,10 @@ func TestE2E_GetEventAndListEvents_Success(t *testing.T) {
 	title := "New Title"
 	description := "Description"
 	eventDate := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
-	baseTotalSeats := 500
 	basePrice := 1599
 
 	for i := 0; i < numberOfEvents; i++ {
-		resp := createTestEvent(t, env.GatewayURL, accessToken, title+strconv.Itoa(i), description, citys[i], eventDate, baseTotalSeats+i*250, basePrice+i*300)
+		resp := createTestEvent(t, env.GatewayURL, accessToken, title+strconv.Itoa(i), description, citys[i], eventDate, 0, basePrice+i*300)
 		require.Empty(t, resp.Errors)
 		require.NotNil(t, resp.Data)
 
@@ -1030,20 +1051,19 @@ func TestE2E_GetEventAndListEvents_Success(t *testing.T) {
 
 		id, ok := createEventData["id"].(string)
 		require.True(t, ok, "id missing or not a string: %v", createEventData)
+		publishEmptyTestEvent(t, env, accessToken, id)
 
 		createdEvents[id] = struct {
 			title       string
 			description string
 			venue       string
 			eventDate   string
-			totalSeats  int
 			price       int
 		}{
 			title:       title + strconv.Itoa(i),
 			description: description,
 			venue:       citys[i],
 			eventDate:   eventDate,
-			totalSeats:  baseTotalSeats + i*250,
 			price:       basePrice + i*300,
 		}
 
@@ -1105,8 +1125,8 @@ func TestE2E_GetEventAndListEvents_Success(t *testing.T) {
 	assert.Equal(t, description, getDescription)
 	assert.Equal(t, citys[getEventNumber], getVenue)
 	assert.Equal(t, eventDate, getEventDate)
-	assert.Equal(t, baseTotalSeats+getEventNumber*250, int(getTotalSeats))
-	assert.Equal(t, baseTotalSeats+getEventNumber*250, int(getAvailableSeats))
+	assert.Equal(t, 0, int(getTotalSeats))
+	assert.Equal(t, 0, int(getAvailableSeats))
 	expectedPrice := basePrice + getEventNumber*300
 	assert.Equal(t, float64(expectedPrice), getPrice)
 
@@ -1183,14 +1203,13 @@ func TestE2E_GetEventAndListEvents_Success(t *testing.T) {
 		assert.Equal(t, expected.description, event["description"])
 		assert.Equal(t, expected.venue, event["venue"])
 		assert.Equal(t, expected.eventDate, event["eventDate"])
-		assert.Equal(t, float64(expected.totalSeats), event["totalSeats"])
+		assert.Equal(t, float64(0), event["totalSeats"])
 		assert.Equal(t, float64(expected.price), event["priceMinor"])
 	}
 }
 
 func TestE2E_GetEventAndListEvents_Error(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	env := startCatalogGateway(t)
 
 	t.Run("GetEventError_InvalidID", func(t *testing.T) {
 		getEventQuery := `
@@ -1218,7 +1237,7 @@ func TestE2E_GetEventAndListEvents_Error(t *testing.T) {
 		require.NotEmpty(t, resp.Errors, "getEvent must failed: %v", resp.Errors)
 		require.Nil(t, resp.Data, "getEvent must returned nil data: %v", resp.Data)
 
-		assert.Equal(t, "event not found", resp.Errors[0].Message)
+		assert.Equal(t, "Resource not found", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "NOT_FOUND", err)
@@ -1261,7 +1280,7 @@ func TestE2E_GetEventAndListEvents_Error(t *testing.T) {
 		require.NotEmpty(t, resp.Errors, "listEvents must failed: %v", resp.Errors)
 		require.Nil(t, resp.Data, "listEvents must returned nil data: %v", resp.Data)
 
-		assert.Equal(t, "page_size cannot be greater than 100", resp.Errors[0].Message)
+		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
 		err, ok := resp.Errors[0].Extensions["code"].(string)
 		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
 		assert.Equal(t, "BAD_REQUEST", err)
@@ -1269,14 +1288,14 @@ func TestE2E_GetEventAndListEvents_Error(t *testing.T) {
 }
 
 func TestE2E_ListEvents_Pagination(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	env := startCatalogGateway(t)
 	accessToken := catalogAdminAccessToken(t, env)
 
 	numberOfEvents := 5
 	eventIDs := make([]string, 0, numberOfEvents)
 	for i := 0; i < numberOfEvents; i++ {
-		resp := createTestEvent(t, env.GatewayURL, accessToken, "Pagination Event "+strconv.Itoa(i), "Description", "City"+strconv.Itoa(i), time.Now().UTC().Add(24*time.Hour).Format(time.RFC3339), 500+i*100, 1599+i*100)
+		resp := createTestEvent(t, env.GatewayURL, accessToken, "Pagination Event "+strconv.Itoa(i), "Description", "City"+strconv.Itoa(i), time.Now().UTC().Add(24*time.Hour).Format(time.RFC3339), 0, 1599+i*100)
+		require.Empty(t, resp.Errors)
 		data, ok := resp.Data.(map[string]interface{})
 		require.True(t, ok)
 		createEventData, ok := data["createEvent"].(map[string]interface{})
@@ -1284,6 +1303,7 @@ func TestE2E_ListEvents_Pagination(t *testing.T) {
 		id, ok := createEventData["id"].(string)
 		require.True(t, ok)
 		require.NotEmpty(t, id)
+		publishEmptyTestEvent(t, env, accessToken, id)
 
 		eventIDs = append(eventIDs, id)
 	}
@@ -1363,15 +1383,14 @@ func TestE2E_ListEvents_Pagination(t *testing.T) {
 }
 
 func TestE2E_GetMe(t *testing.T) {
-	env := setupTestEnvironment(t)
-	defer env.Cleanup(t)
+	gatewayURL := startAuthGateway(t)
 
 	query := `query { getMe { userId email name role createdAt } }`
 
 	t.Run("Success", func(t *testing.T) {
 		email := "getme@example.com"
 		name := "GetMe User"
-		register := registerTest(t, env.GatewayURL, email, "testpassword123", name)
+		register := registerTest(t, gatewayURL, email, "testpassword123", name)
 		require.Empty(t, register.Errors)
 		data, ok := register.Data.(map[string]interface{})
 		require.True(t, ok)
@@ -1381,7 +1400,7 @@ func TestE2E_GetMe(t *testing.T) {
 		require.True(t, ok)
 		require.NotEmpty(t, accessToken)
 
-		resp := executeGraphQLWithToken(t, env.GatewayURL, query, nil, accessToken)
+		resp := executeGraphQLWithToken(t, gatewayURL, query, nil, accessToken)
 		require.Empty(t, resp.Errors)
 		data, ok = resp.Data.(map[string]interface{})
 		require.True(t, ok)
@@ -1398,10 +1417,40 @@ func TestE2E_GetMe(t *testing.T) {
 	})
 
 	t.Run("WithoutAccessToken", func(t *testing.T) {
-		resp := executeGraphQLWithToken(t, env.GatewayURL, query, nil, "")
+		resp := executeGraphQLWithToken(t, gatewayURL, query, nil, "")
 		require.Len(t, resp.Errors, 1)
 		assert.Equal(t, "UNAUTHORIZED", resp.Errors[0].Extensions["code"])
-		assert.Equal(t, "authentication required", resp.Errors[0].Message)
+		assert.Equal(t, "Authentication required or invalid credentials", resp.Errors[0].Message)
 		assert.Nil(t, resp.Data)
+	})
+
+	t.Run("ListAndRevokeCurrentSession", func(t *testing.T) {
+		registered := registerTest(t, gatewayURL, "sessions@example.com", "testpassword123", "Sessions User")
+		require.Empty(t, registered.Errors)
+		payload := registered.Data.(map[string]interface{})["register"].(map[string]interface{})
+		accessToken := payload["accessToken"].(string)
+		refreshToken := payload["refreshToken"].(string)
+
+		sessionQuery := `query { listSessions { sessionId createdAtUnixMs } }`
+		list := executeGraphQLWithToken(t, gatewayURL, sessionQuery, nil, accessToken)
+		require.Empty(t, list.Errors)
+		sessions := list.Data.(map[string]interface{})["listSessions"].([]interface{})
+		require.Len(t, sessions, 1)
+		sessionID := sessions[0].(map[string]interface{})["sessionId"].(string)
+		require.NotEmpty(t, sessionID)
+
+		revoked := executeGraphQLWithToken(t, gatewayURL,
+			`mutation($id: ID!) { revokeSession(id: $id) }`, map[string]interface{}{"id": sessionID}, accessToken)
+		require.Empty(t, revoked.Errors)
+		assert.Equal(t, true, revoked.Data.(map[string]interface{})["revokeSession"])
+		profile := executeGraphQLWithToken(t, gatewayURL, query, nil, accessToken)
+		require.Len(t, profile.Errors, 1)
+		assert.Equal(t, map[string]interface{}{"code": "UNAUTHORIZED"}, profile.Errors[0].Extensions)
+
+		refresh := executeGraphQLWithToken(t, gatewayURL,
+			`mutation($input: RefreshTokenInput!) { refreshToken(input: $input) { accessToken } }`,
+			map[string]interface{}{"input": map[string]interface{}{"refreshToken": refreshToken}}, "")
+		require.Len(t, refresh.Errors, 1)
+		assert.Equal(t, map[string]interface{}{"code": "UNAUTHORIZED"}, refresh.Errors[0].Extensions)
 	})
 }

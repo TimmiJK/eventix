@@ -11,54 +11,33 @@ func MapGRPCToGraphQLError(err error) *gqlerror.Error {
 		return nil
 	}
 
-	st, ok := status.FromError(err)
-	if !ok {
-		return &gqlerror.Error{
-			Message: err.Error(),
-			Extensions: map[string]interface{}{
-				"code": "INTERNAL",
-			},
-		}
-	}
+	code, message := "INTERNAL", "Internal server error"
 
-	var code string
-	var message string
-
-	switch st.Code() {
+	switch status.Code(err) {
 	case codes.NotFound:
-		code = "NOT_FOUND"
-		message = st.Message()
-	case codes.AlreadyExists:
-		code = "CONFLICT"
-		message = st.Message()
+		code, message = "NOT_FOUND", "Resource not found"
+	case codes.AlreadyExists, codes.Aborted:
+		code, message = "CONFLICT", "The operation conflicts with current state"
 	case codes.InvalidArgument:
-		code = "BAD_REQUEST"
-		message = st.Message()
+		code, message = "BAD_REQUEST", "Invalid request"
 	case codes.Unauthenticated:
-		code = "UNAUTHORIZED"
-		message = st.Message()
+		code, message = "UNAUTHORIZED", "Authentication required or invalid credentials"
 	case codes.PermissionDenied:
-		code = "FORBIDDEN"
-		message = st.Message()
-	case codes.Internal:
-		code = "INTERNAL"
-		message = "Internal server error"
-	case codes.Aborted:
-		code = "CONFLICT"
-		message = st.Message()
+		code, message = "FORBIDDEN", "Access denied"
 	case codes.FailedPrecondition:
-		code = "FAILED_PRECONDITION"
-		message = st.Message()
-	default:
-		code = "UNKNOWN"
-		message = st.Message()
+		code, message = "FAILED_PRECONDITION", "The operation cannot be completed in the current state"
+	case codes.ResourceExhausted:
+		code, message = "RESOURCE_EXHAUSTED", "Limit reached"
+	case codes.Unavailable:
+		code, message = "UNAVAILABLE", "Service temporarily unavailable"
+	case codes.DeadlineExceeded:
+		code, message = "TIMEOUT", "Request timed out"
 	}
 
 	return &gqlerror.Error{
 		Message: message,
 		Extensions: map[string]interface{}{
-			"code":    code,
-			"details": st.Message(),
+			"code": code,
 		},
 	}
 }

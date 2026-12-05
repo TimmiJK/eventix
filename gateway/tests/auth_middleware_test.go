@@ -2,7 +2,7 @@ package tests
 
 import (
 	"eventix/gateway/internal/middleware"
-	jwtTokens "eventix/pkg/jwt"
+	"eventix/pkg/helpers"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,20 +11,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestAuthMiddleware_ValidToken_Success(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret")
 
-	token, err := jwtTokens.CreateAccessToken(
-		uuid.New(),
+	token := helpers.IssueTestTokens(t, uuid.New(),
 		"test@test.com",
 		"user",
 		"test-secret",
-		15*time.Minute,
-	)
-	require.NoError(t, err)
+		15*time.Minute, time.Hour).Access
 
 	logger := slog.New(slog.DiscardHandler)
 
@@ -81,14 +77,11 @@ func TestAuthMiddleware_InvalidToken(t *testing.T) {
 func TestAuthMiddleware_InvalidSecret(t *testing.T) {
 	t.Setenv("JWT_SECRET", "new-test-secret")
 
-	token, err := jwtTokens.CreateAccessToken(
-		uuid.New(),
+	token := helpers.IssueTestTokens(t, uuid.New(),
 		"test@test.com",
 		"user",
 		"test-secret",
-		15*time.Minute,
-	)
-	require.NoError(t, err)
+		15*time.Minute, time.Hour).Access
 
 	logger := slog.New(slog.DiscardHandler)
 
@@ -108,16 +101,11 @@ func TestAuthMiddleware_InvalidSecret(t *testing.T) {
 func TestAuthMiddleware_ExpiredToken(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret")
 
-	token, err := jwtTokens.CreateAccessToken(
-		uuid.New(),
+	token := helpers.IssueTestTokens(t, uuid.New(),
 		"test@test.com",
 		"user",
 		"test-secret",
-		1*time.Millisecond,
-	)
-	require.NoError(t, err)
-
-	time.Sleep(10 * time.Millisecond)
+		-time.Minute, time.Hour).Access
 
 	logger := slog.New(slog.DiscardHandler)
 	handler := middleware.AuthMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
