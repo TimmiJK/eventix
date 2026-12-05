@@ -5,17 +5,16 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	jwtTokens "eventix/pkg/jwt"
 	pb "eventix/proto/auth/pb"
 	"eventix/services/auth/internal/authctx"
 	"eventix/services/auth/internal/models"
+	"eventix/services/auth/internal/repository"
 	auth "eventix/services/auth/internal/service"
 	"fmt"
 	"log/slog"
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +39,7 @@ func TestAuthManager_Login_RepositoryAndPasswordFailures(t *testing.T) {
 			repo := &MockRepository{MockGetUserByEmail: func(context.Context, string) (models.User, error) {
 				return tt.user, tt.repoErr
 			}}
-			manager := auth.NewAuthManager(repo, slog.New(slog.DiscardHandler), "test-secret", time.Minute, time.Hour)
+			manager := auth.NewAuthManager(repo, slog.New(slog.DiscardHandler), "test-secret", time.Minute, time.Hour, &mockSessions{})
 
 			resp, err := manager.Login(context.Background(), &pb.LoginRequest{
 				Email: "test@example.com", Password: "wrongpassword123",
@@ -54,12 +53,10 @@ func TestAuthManager_Login_RepositoryAndPasswordFailures(t *testing.T) {
 }
 
 type MockRepository struct {
-	MockCreateUser          func(ctx context.Context, email string, name string, password []byte) (uuid.UUID, error)
-	MockGetUserByEmail      func(ctx context.Context, email string) (models.User, error)
-	MockGetUserByID         func(ctx context.Context, userID uuid.UUID) (models.User, error)
-	MockSaveRefreshToken    func(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error
-	MockIsRefreshTokenValid func(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error)
-	MockRevokeRefreshToken  func(ctx context.Context, tokenID string, userID uuid.UUID) error
+	repository.Repository
+	MockCreateUser     func(ctx context.Context, email string, name string, password []byte) (uuid.UUID, error)
+	MockGetUserByEmail func(ctx context.Context, email string) (models.User, error)
+	MockGetUserByID    func(ctx context.Context, userID uuid.UUID) (models.User, error)
 }
 
 func (m *MockRepository) CreateUser(ctx context.Context, email, name string, role string, password []byte) (uuid.UUID, error) {
@@ -71,28 +68,16 @@ func (m *MockRepository) GetUserByEmail(ctx context.Context, email string) (mode
 func (m *MockRepository) GetUserByID(ctx context.Context, userID uuid.UUID) (models.User, error) {
 	return m.MockGetUserByID(ctx, userID)
 }
-func (m *MockRepository) SaveRefreshToken(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error {
-	return m.MockSaveRefreshToken(ctx, userID, tokenID, tokenExpTime)
-}
-func (m *MockRepository) IsRefreshTokenValid(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error) {
-	return m.MockIsRefreshTokenValid(ctx, tokenID, userID)
-}
-func (m *MockRepository) RevokeRefreshToken(ctx context.Context, tokenID string, userID uuid.UUID) error {
-	return m.MockRevokeRefreshToken(ctx, tokenID, userID)
-}
 
 func TestAuthManager_Register(t *testing.T) {
 	mockRepo := &MockRepository{
 		MockCreateUser: func(ctx context.Context, email, name string, password []byte) (uuid.UUID, error) {
 			return uuid.New(), nil
 		},
-		MockSaveRefreshToken: func(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error {
-			return fmt.Errorf("Some Bad Error")
-		},
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{createErr: errors.New("Redis unavailable")})
 
 	t.Run("InvalidEmail", func(t *testing.T) {
 		tests := []struct {
@@ -172,7 +157,7 @@ func TestAuthManager_Register(t *testing.T) {
 		assert.Equal(t, "name is required", st.Message())
 	})
 
-	t.Run("SaveRefreshTokenError", func(t *testing.T) {
+	t.Run("SessionStorageUnavailable", func(t *testing.T) {
 		req := &pb.RegisterRequest{
 			Email:    "testemail@test.com",
 			Password: "strongpassword1255",
@@ -183,8 +168,8 @@ func TestAuthManager_Register(t *testing.T) {
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Internal, st.Code())
-		assert.Contains(t, st.Message(), "failed to create tokens")
+		assert.Equal(t, codes.Unavailable, st.Code())
+		assert.Equal(t, "session storage unavailable", st.Message())
 	})
 }
 
@@ -193,13 +178,10 @@ func TestAuthManager_Register_ValidPassword_10Symbols(t *testing.T) {
 		MockCreateUser: func(ctx context.Context, email, name string, password []byte) (uuid.UUID, error) {
 			return uuid.New(), nil
 		},
-		MockSaveRefreshToken: func(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error {
-			return nil
-		},
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	req := &pb.RegisterRequest{
 		Email:    "testemail@test.com",
@@ -217,13 +199,10 @@ func TestAuthManager_Register_Success(t *testing.T) {
 		MockCreateUser: func(ctx context.Context, email, name string, password []byte) (uuid.UUID, error) {
 			return expectedID, nil
 		},
-		MockSaveRefreshToken: func(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error {
-			return nil
-		},
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	req := &pb.RegisterRequest{
 		Email:    "test@example.com",
@@ -253,7 +232,7 @@ func TestAuthManager_Login(t *testing.T) {
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	t.Run("EmptyFields", func(t *testing.T) {
 		tests := []struct {
@@ -313,13 +292,10 @@ func TestAuthManager_Login_Success(t *testing.T) {
 				Password: storedPass,
 			}, nil
 		},
-		MockSaveRefreshToken: func(ctx context.Context, userID uuid.UUID, tokenID string, tokenExpTime time.Duration) error {
-			return nil
-		},
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	req := &pb.LoginRequest{
 		Email:    "test@example.com",
@@ -333,442 +309,6 @@ func TestAuthManager_Login_Success(t *testing.T) {
 	assert.Equal(t, userID.String(), resp.UserId)
 	assert.NotEmpty(t, resp.AccessToken)
 	assert.NotEmpty(t, resp.RefreshToken)
-}
-
-func TestAuthManager_Logout(t *testing.T) {
-	mockRepo := &MockRepository{
-		MockRevokeRefreshToken: func(ctx context.Context, tokenID string, userID uuid.UUID) error {
-			return fmt.Errorf("bad error")
-		},
-	}
-
-	logger := slog.New(slog.DiscardHandler)
-
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-	t.Run("InvalidRefreshToken", func(t *testing.T) {
-		reqLogout := &pb.LogoutRequest{
-			RefreshToken: "bad token",
-		}
-
-		respLogout, err := manager.Logout(context.Background(), reqLogout)
-		assert.Empty(t, respLogout)
-		require.Error(t, err)
-
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid refresh token", st.Message())
-	})
-}
-
-func TestAuthManager_Logout_Success(t *testing.T) {
-	userID := uuid.New()
-	tokenID := "test-token-id"
-	claims := &jwtTokens.RefreshClaims{
-		TokenUse: "refresh",
-		UserID:   userID.String(),
-		TokenID:  tokenID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    "eventix",
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	refreshToken, _ := token.SignedString([]byte("test-secret"))
-
-	mockRepo := &MockRepository{
-		MockRevokeRefreshToken: func(ctx context.Context, tokenID string, userID uuid.UUID) error {
-			return nil
-		},
-	}
-
-	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-
-	req := &pb.LogoutRequest{
-		RefreshToken: refreshToken,
-	}
-
-	resp, err := manager.Logout(context.Background(), req)
-
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.Success)
-}
-
-func TestAuthManager_RefreshToken_Success(t *testing.T) {
-	userID := uuid.New()
-	tokenID := "test-token-id"
-
-	claims := &jwtTokens.RefreshClaims{
-		TokenUse: "refresh",
-		UserID:   userID.String(),
-		TokenID:  tokenID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    "eventix",
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	refreshToken, _ := token.SignedString([]byte("test-secret"))
-
-	mockRepo := &MockRepository{
-		MockIsRefreshTokenValid: func(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error) {
-			return true, nil
-		},
-		MockGetUserByID: func(ctx context.Context, userID uuid.UUID) (models.User, error) {
-			return models.User{
-				ID:    userID,
-				Email: "test@example.com",
-				Role:  "user",
-			}, nil
-		},
-	}
-
-	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-
-	req := &pb.RefreshTokenRequest{
-		RefreshToken: refreshToken,
-	}
-
-	resp, err := manager.RefreshToken(context.Background(), req)
-
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.AccessToken)
-	assert.Equal(t, int64(900), resp.ExpiresIn)
-}
-
-func TestAuthManager_RefreshToken_RevokedToken(t *testing.T) {
-	userID := uuid.New()
-	tokenID := "test-token-id"
-
-	claims := &jwtTokens.RefreshClaims{
-		TokenUse: "refresh",
-		UserID:   userID.String(),
-		TokenID:  tokenID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    "eventix",
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	refreshToken, _ := token.SignedString([]byte("test-secret"))
-
-	mockRepo := &MockRepository{
-		MockIsRefreshTokenValid: func(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error) {
-			return false, nil
-		},
-	}
-
-	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-
-	req := &pb.RefreshTokenRequest{
-		RefreshToken: refreshToken,
-	}
-
-	resp, err := manager.RefreshToken(context.Background(), req)
-
-	assert.Nil(t, resp)
-	require.Error(t, err)
-	st, ok := status.FromError(err)
-	require.True(t, ok)
-	assert.Equal(t, codes.Unauthenticated, st.Code())
-	assert.Equal(t, "invalid refresh token", st.Message())
-}
-
-func TestAuthManager_ValidateToken(t *testing.T) {
-	userID := uuid.New()
-	tokenID := "test-token-id"
-	email := "testuser@gmail.com"
-	role := "user"
-	claimsAccess := &jwtTokens.AccessClaims{
-		TokenUse: "access",
-		UserID:   userID.String(),
-		Email:    email,
-		Role:     role,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(15 * time.Minute)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			Issuer:    "eventix",
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claimsAccess)
-	accessToken, _ := token.SignedString([]byte("test-secret"))
-
-	claimsRefresh := &jwtTokens.RefreshClaims{
-		TokenUse: "refresh",
-		UserID:   userID.String(),
-		TokenID:  tokenID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			Issuer:    "eventix",
-		},
-	}
-	token = jwt.NewWithClaims(jwt.SigningMethodHS256, claimsRefresh)
-	refreshToken, _ := token.SignedString([]byte("test-secret"))
-
-	mockRepo := &MockRepository{
-		MockGetUserByID: func(ctx context.Context, userID uuid.UUID) (models.User, error) {
-			return models.User{ID: userID, Email: email, Role: role}, nil
-		},
-		MockIsRefreshTokenValid: func(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error) {
-			return true, nil
-		},
-	}
-
-	logger := slog.New(slog.DiscardHandler)
-
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-	ctx := context.Background()
-	t.Run("ValidAccessToken", func(t *testing.T) {
-		req := &pb.ValidateTokenRequest{
-			Token: accessToken,
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.NoError(t, err)
-		assert.NotEmpty(t, resp)
-
-		assert.True(t, resp.IsValid)
-		assert.Equal(t, userID.String(), resp.UserId)
-		assert.Equal(t, email, resp.Email)
-		assert.Equal(t, role, resp.Role)
-	})
-
-	t.Run("ValidRefreshToken", func(t *testing.T) {
-		req := &pb.ValidateTokenRequest{
-			Token: refreshToken,
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.NoError(t, err)
-		assert.NotEmpty(t, resp)
-
-		assert.True(t, resp.IsValid)
-		assert.Equal(t, userID.String(), resp.UserId)
-		assert.Equal(t, email, resp.Email)
-		assert.Equal(t, role, resp.Role)
-	})
-
-	t.Run("InvalidAccessToken", func(t *testing.T) {
-		req := &pb.ValidateTokenRequest{
-			Token: "invalid-token",
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.Error(t, err)
-		assert.Empty(t, resp)
-
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
-
-	t.Run("InvalidRefreshToken", func(t *testing.T) {
-		req := &pb.ValidateTokenRequest{
-			Token: "invalid-token",
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.Error(t, err)
-		assert.Empty(t, resp)
-
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
-}
-
-func TestAuthManager_ValidateTokenErrors(t *testing.T) {
-	userID := "invalid-user-id"
-	tokenID := "test-token-id"
-	email := "testuser@gmail.com"
-	role := "user"
-
-	mockRepo := &MockRepository{
-		MockGetUserByID: func(ctx context.Context, userID uuid.UUID) (models.User, error) {
-			return models.User{}, fmt.Errorf("no user found")
-		},
-		MockIsRefreshTokenValid: func(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error) {
-			return false, fmt.Errorf("token revoke")
-		},
-	}
-
-	logger := slog.New(slog.DiscardHandler)
-
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-	ctx := context.Background()
-
-	t.Run("InvalidAccessToken_WrongIDFormat", func(t *testing.T) {
-		claimsAccess := &jwtTokens.AccessClaims{
-			TokenUse: "access",
-			UserID:   userID,
-			Email:    email,
-			Role:     role,
-			RegisteredClaims: jwt.RegisteredClaims{
-				Issuer:    "eventix",
-				ExpiresAt: jwt.NewNumericDate(time.Now().Add(15 * time.Minute)),
-			},
-		}
-		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claimsAccess)
-		accessToken, _ := token.SignedString([]byte("test-secret"))
-
-		req := &pb.ValidateTokenRequest{
-			Token: accessToken,
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.Error(t, err)
-		assert.Empty(t, resp)
-
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
-
-	t.Run("InvalidAccessToken_NoEmailAndRole", func(t *testing.T) {
-		claimsAccess := &jwtTokens.AccessClaims{
-			TokenUse: "access",
-			UserID:   uuid.NewString(),
-			RegisteredClaims: jwt.RegisteredClaims{
-				Issuer:    "eventix",
-				ExpiresAt: jwt.NewNumericDate(time.Now().Add(15 * time.Minute)),
-			},
-		}
-		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claimsAccess)
-		accessToken, _ := token.SignedString([]byte("test-secret"))
-
-		req := &pb.ValidateTokenRequest{
-			Token: accessToken,
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.Error(t, err)
-		assert.Empty(t, resp)
-
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
-
-	t.Run("InvalidRefreshToken_WrongIDFormat", func(t *testing.T) {
-		claimsRefresh := &jwtTokens.RefreshClaims{
-			TokenUse: "refresh",
-			UserID:   userID,
-			TokenID:  tokenID,
-			RegisteredClaims: jwt.RegisteredClaims{
-				Issuer:    "eventix",
-				ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-			},
-		}
-		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claimsRefresh)
-		refreshToken, _ := token.SignedString([]byte("test-secret"))
-
-		req := &pb.ValidateTokenRequest{
-			Token: refreshToken,
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.Error(t, err)
-		assert.Empty(t, resp)
-
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
-
-	t.Run("InvalidRefreshToken_RevokeToken", func(t *testing.T) {
-		claimsRefresh := &jwtTokens.RefreshClaims{
-			TokenUse: "refresh",
-			UserID:   uuid.NewString(),
-			TokenID:  tokenID,
-			RegisteredClaims: jwt.RegisteredClaims{
-				Issuer:    "eventix",
-				ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-			},
-		}
-		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claimsRefresh)
-		refreshToken, _ := token.SignedString([]byte("test-secret"))
-
-		req := &pb.ValidateTokenRequest{
-			Token: refreshToken,
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.Error(t, err)
-		assert.Empty(t, resp)
-
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
-
-	t.Run("InvalidRefreshToken_UserNotFound", func(t *testing.T) {
-		mockRepo := &MockRepository{
-			MockGetUserByID: func(ctx context.Context, userID uuid.UUID) (models.User, error) {
-				return models.User{}, fmt.Errorf("no user found")
-			},
-			MockIsRefreshTokenValid: func(ctx context.Context, tokenID string, userID uuid.UUID) (bool, error) {
-				return true, nil
-			},
-		}
-
-		logger := slog.New(slog.DiscardHandler)
-
-		manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-		ctx := context.Background()
-
-		claimsRefresh := &jwtTokens.RefreshClaims{
-			TokenUse: "refresh",
-			UserID:   uuid.NewString(),
-			TokenID:  tokenID,
-			RegisteredClaims: jwt.RegisteredClaims{
-				Issuer:    "eventix",
-				ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-			},
-		}
-		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claimsRefresh)
-		refreshToken, _ := token.SignedString([]byte("test-secret"))
-
-		req := &pb.ValidateTokenRequest{
-			Token: refreshToken,
-		}
-		resp, err := manager.ValidateToken(ctx, req)
-		require.Error(t, err)
-		assert.Empty(t, resp)
-
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
-
-	t.Run("ValidateToken_MalformedJWT", func(t *testing.T) {
-		mockRepo := &MockRepository{}
-		logger := slog.New(slog.DiscardHandler)
-		manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
-
-		req := &pb.ValidateTokenRequest{Token: "this.is.not.a.valid.jwt.string.at.all"}
-		resp, err := manager.ValidateToken(context.Background(), req)
-
-		require.Error(t, err)
-		assert.False(t, resp.IsValid)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unauthenticated, st.Code())
-		assert.Equal(t, "invalid token", st.Message())
-	})
 }
 
 func TestAuthManager_GetMe_Success(t *testing.T) {
@@ -786,7 +326,7 @@ func TestAuthManager_GetMe_Success(t *testing.T) {
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	ctx := authctx.WithUserID(context.Background(), userID)
 	resp, err := manager.GetMe(ctx, &pb.GetMeRequest{})
@@ -808,10 +348,10 @@ func TestAuthManager_GetMe_Error(t *testing.T) {
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	t.Run("Unauthenticated", func(t *testing.T) {
-		manager := auth.NewAuthManager(&MockRepository{}, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+		manager := auth.NewAuthManager(&MockRepository{}, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 		resp, err := manager.GetMe(context.Background(), &pb.GetMeRequest{})
 		require.Error(t, err)
@@ -843,7 +383,7 @@ func TestAuthManager_GetMe_Error(t *testing.T) {
 		}
 
 		logger := slog.New(slog.DiscardHandler)
-		manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour)
+		manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 		ctx := authctx.WithUserID(context.Background(), uuid.New())
 		resp, err := manager.GetMe(ctx, &pb.GetMeRequest{})
 		require.Error(t, err)

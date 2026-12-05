@@ -36,6 +36,7 @@ message RefreshTokenRequest {
 message RefreshTokenResponse {
     string access_token = 1;
     int64 expires_in = 2;
+    string refresh_token = 3;
 }
 
 message LogoutRequest {
@@ -67,6 +68,25 @@ message GetMeResponse {
     string created_at = 5;
 }
 
+message Session {
+    string session_id = 1;
+    int64 created_at_unix_ms = 2;
+}
+
+message ListSessionsRequest {}
+
+message ListSessionsResponse {
+    repeated Session sessions = 1;
+}
+
+message RevokeSessionRequest {
+    string session_id = 1;
+}
+
+message RevokeSessionResponse {
+    bool success = 1;
+}
+
 service AuthService {
     rpc Register(RegisterRequest) returns (RegisterResponse);
     rpc Login(LoginRequest) returns (LoginResponse);
@@ -74,4 +94,6 @@ service AuthService {
     rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
     rpc Logout(LogoutRequest) returns (LogoutResponse);
     rpc GetMe(GetMeRequest) returns (GetMeResponse);
+    rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+    rpc RevokeSession(RevokeSessionRequest) returns (RevokeSessionResponse);
 }

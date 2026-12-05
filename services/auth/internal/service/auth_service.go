@@ -5,14 +5,13 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
 	"regexp"
 	"time"
 
 	jwtTokens "eventix/pkg/jwt"
+	"eventix/pkg/session"
 	pb "eventix/proto/auth/pb"
 
 	"eventix/services/auth/internal/authctx"
@@ -30,6 +29,7 @@ type AuthManager struct {
 	jwtSecret              string
 	accessTokenExperation  time.Duration
 	refreshTokenExperation time.Duration
+	sessions               session.SessionStore
 	pb.UnimplementedAuthServiceServer
 }
 
@@ -55,47 +55,70 @@ var defaultArgon2Params = Argon2Params{
 	KeyLength:   32,
 }
 
-func NewAuthManager(repo repository.Repository, logger *slog.Logger, secret string, accessTokenExp time.Duration, refreshTokenExp time.Duration) *AuthManager {
+func NewAuthManager(repo repository.Repository, logger *slog.Logger, secret string, accessTokenExp time.Duration, refreshTokenExp time.Duration, session session.SessionStore) *AuthManager {
 	return &AuthManager{
 		repo:                   repo,
 		logger:                 logger,
 		jwtSecret:              secret,
 		accessTokenExperation:  accessTokenExp,
 		refreshTokenExperation: refreshTokenExp,
+		sessions:               session,
 	}
 }
 
-func generateTokenID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return hex.EncodeToString(b)
-}
+func (am *AuthManager) createToken(ctx context.Context, userID uuid.UUID, email, role string) (*AuthTokens, error) {
+	now := time.Now().UTC().Truncate(time.Second)
+	expiresAt := now.Add(am.refreshTokenExperation).Truncate(time.Second)
+	sid, refreshID := uuid.New(), uuid.New()
 
-func (m *AuthManager) createToken(ctx context.Context, userID uuid.UUID, email string, role string) (*AuthTokens, error) {
-	accessToken, err := jwtTokens.CreateAccessToken(userID, email, role, m.jwtSecret, m.accessTokenExperation)
+	tokens, err := am.issuePair(userID, sid, refreshID, email, role, now, expiresAt)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create access token: %w", err)
+		return nil, err
 	}
 
-	tokenID := generateTokenID()
-	refreshToken, err := jwtTokens.CreateRefreshToken(userID, tokenID, m.jwtSecret, m.refreshTokenExperation)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create refresh token: %w", err)
-	}
-
-	err = m.repo.SaveRefreshToken(ctx, userID, tokenID, m.refreshTokenExperation)
-	if err != nil {
-		if errors.Is(err, repository.ErrRefreshTokenConflict) {
-			return nil, fmt.Errorf("refresh token conflict: %w", err)
+	if err := am.sessions.Create(ctx, userID, sid, refreshID, now, expiresAt); err != nil {
+		if errors.Is(err, session.ErrLimit) {
+			return nil, status.Error(codes.ResourceExhausted, "too many active sessions")
 		}
-		return nil, fmt.Errorf("failed to save refresh token: %w", err)
+		return nil, am.sessionError(ctx, err)
+
+	}
+
+	return tokens, nil
+}
+
+func (am *AuthManager) issuePair(userID, sid, refreshID uuid.UUID, email, role string, now, sessionExpiresAt time.Time) (*AuthTokens, error) {
+	accessExpiresAt := now.Add(am.accessTokenExperation).Truncate(time.Second)
+	if sessionExpiresAt.Before(accessExpiresAt) {
+		accessExpiresAt = sessionExpiresAt
+	}
+	if !accessExpiresAt.After(now) {
+		return nil, status.Error(codes.Unauthenticated, "session has expired")
+	}
+
+	access, refresh, err := jwtTokens.CreateSessionTokenPair(
+		userID, sid, refreshID, email, role, am.jwtSecret,
+		now, accessExpiresAt, sessionExpiresAt,
+	)
+	if err != nil {
+		am.logger.Error("Failed to sign session tokens", "error", err)
+		return nil, status.Error(codes.Internal, "failed to issue tokens")
 	}
 
 	return &AuthTokens{
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-		ExpiresIn:    int64(m.accessTokenExperation.Seconds()),
+		AccessToken:  access,
+		RefreshToken: refresh,
+		ExpiresIn:    int64(accessExpiresAt.Sub(now) / time.Second),
 	}, nil
+}
+
+func (am *AuthManager) sessionError(ctx context.Context, err error) error {
+	if errors.Is(err, session.ErrInactive) {
+		return status.Error(codes.Unauthenticated, "session is inactive")
+	}
+
+	am.logger.ErrorContext(ctx, "Session storage failed", "error", err)
+	return status.Error(codes.Unavailable, "session storage unavailable")
 }
 
 func hashPass(password string, params Argon2Params) ([]byte, error) {
@@ -128,47 +151,47 @@ func isValidEmail(email string) bool {
 	return emailRegex.MatchString(email)
 }
 
-func (m *AuthManager) Register(ctx context.Context, req *pb.RegisterRequest) (*pb.RegisterResponse, error) {
-	m.logger.Info("Registration attempt", "email", req.Email)
+func (am *AuthManager) Register(ctx context.Context, req *pb.RegisterRequest) (*pb.RegisterResponse, error) {
+	am.logger.Info("Registration attempt", "email", req.Email)
 
 	if req.Email == "" || !isValidEmail(req.Email) {
-		m.logger.Warn("Registration failed: invalid email format", "email", req.Email)
+		am.logger.Warn("Registration failed: invalid email format", "email", req.Email)
 		return nil, status.Error(codes.InvalidArgument, "invalid email format")
 	}
 
 	if req.Password == "" || len(req.Password) < 10 {
-		m.logger.Warn("Registration failed: weak password", "email", req.Email)
+		am.logger.Warn("Registration failed: weak password", "email", req.Email)
 		return nil, status.Error(codes.InvalidArgument, "password must be at least 10 characters")
 	}
 
 	if req.Name == "" {
-		m.logger.Warn("Registration failed: empty name", "email", req.Email)
+		am.logger.Warn("Registration failed: empty name", "email", req.Email)
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 
 	pass, err := hashPass(req.Password, defaultArgon2Params)
 	if err != nil {
-		m.logger.Error("Failed to hash password", "email", req.Email, "error", err)
+		am.logger.Error("Failed to hash password", "email", req.Email, "error", err)
 		return nil, status.Errorf(codes.Internal, "failed to create account")
 	}
 
-	id, err := m.repo.CreateUser(ctx, req.Email, req.Name, "user", pass)
+	id, err := am.repo.CreateUser(ctx, req.Email, req.Name, "user", pass)
 	if err != nil {
 		if errors.Is(err, repository.ErrEmailTaken) {
-			m.logger.Warn("Registration failed: email already exists", "email", req.Email)
+			am.logger.Warn("Registration failed: email already exists", "email", req.Email)
 			return nil, status.Error(codes.InvalidArgument, "unable to create account")
 		}
-		m.logger.Error("Registration failed: database error", "email", req.Email, "error", err)
+		am.logger.Error("Registration failed: database error", "email", req.Email, "error", err)
 		return nil, status.Errorf(codes.Internal, "failed to create user")
 	}
 
-	tokens, err := m.createToken(ctx, id, req.Email, "user")
+	tokens, err := am.createToken(ctx, id, req.Email, "user")
 	if err != nil {
-		m.logger.Error("Failed to create tokens after registration", "user_id", id.String(), "error", err)
-		return nil, status.Errorf(codes.Internal, "failed to create tokens")
+		am.logger.Error("Failed to create tokens after registration", "user_id", id.String(), "error", err)
+		return nil, err
 	}
 
-	m.logger.Info("Registration successful", "user_id", id.String(), "email", req.Email)
+	am.logger.Info("Registration successful", "user_id", id.String(), "email", req.Email)
 	return &pb.RegisterResponse{
 		UserId:       id.String(),
 		AccessToken:  tokens.AccessToken,
@@ -177,18 +200,18 @@ func (m *AuthManager) Register(ctx context.Context, req *pb.RegisterRequest) (*p
 	}, nil
 }
 
-func (m *AuthManager) Login(ctx context.Context, req *pb.LoginRequest) (*pb.LoginResponse, error) {
-	m.logger.Info("Login attempt", "email", req.Email)
+func (am *AuthManager) Login(ctx context.Context, req *pb.LoginRequest) (*pb.LoginResponse, error) {
+	am.logger.Info("Login attempt", "email", req.Email)
 	if req.Email == "" {
-		m.logger.Warn("Login failed: empty email", "email", req.Email)
+		am.logger.Warn("Login failed: empty email", "email", req.Email)
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
 	}
 	if req.Password == "" {
-		m.logger.Warn("Login failed: empty password", "email", req.Email)
+		am.logger.Warn("Login failed: empty password", "email", req.Email)
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
 	}
 
-	usr, err := m.repo.GetUserByEmail(ctx, req.Email)
+	usr, err := am.repo.GetUserByEmail(ctx, req.Email)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		_ = argon2.IDKey(
@@ -202,22 +225,22 @@ func (m *AuthManager) Login(ctx context.Context, req *pb.LoginRequest) (*pb.Logi
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
 
 	case err != nil:
-		m.logger.ErrorContext(ctx, "Login: failed to load user", "error", err)
+		am.logger.ErrorContext(ctx, "Login: failed to load user", "error", err)
 		return nil, status.Error(codes.Internal, "failed to log in")
 	}
 
 	if !verifyPass(usr.Password, req.Password, defaultArgon2Params) {
-		m.logger.Warn("Login failed: invalid password", "email", req.Email)
+		am.logger.Warn("Login failed: invalid password", "email", req.Email)
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
 	}
 
-	tokens, err := m.createToken(ctx, usr.ID, usr.Email, usr.Role)
+	tokens, err := am.createToken(ctx, usr.ID, usr.Email, usr.Role)
 	if err != nil {
-		m.logger.Error("Login failed: token creation error", "user_id", usr.ID.String(), "error", err)
-		return nil, status.Errorf(codes.Internal, "failed to create tokens")
+		am.logger.Error("Login failed: token creation error", "user_id", usr.ID.String(), "error", err)
+		return nil, err
 	}
 
-	m.logger.Info("Login successful", "user_id", usr.ID.String(), "email", req.Email)
+	am.logger.Info("Login successful", "user_id", usr.ID.String(), "email", req.Email)
 	return &pb.LoginResponse{
 		UserId:       usr.ID.String(),
 		AccessToken:  tokens.AccessToken,
@@ -226,147 +249,132 @@ func (m *AuthManager) Login(ctx context.Context, req *pb.LoginRequest) (*pb.Logi
 	}, nil
 }
 
-func (m *AuthManager) RefreshToken(ctx context.Context, req *pb.RefreshTokenRequest) (*pb.RefreshTokenResponse, error) {
-	claims, err := jwtTokens.ValidateRefreshToken(req.RefreshToken, m.jwtSecret)
+type refreshSession struct {
+	userID    uuid.UUID
+	sid       uuid.UUID
+	refreshID uuid.UUID
+	expiresAt time.Time
+}
+
+func (am *AuthManager) readRefresh(raw string) (refreshSession, error) {
+	claims, err := jwtTokens.ValidateRefreshToken(raw, am.jwtSecret)
 	if err != nil {
-		m.logger.Warn("Refresh token validation failed", "error", err)
-		return nil, status.Error(codes.Unauthenticated, "invalid refresh token")
+		return refreshSession{}, status.Error(codes.Unauthenticated, "invalid refresh token")
 	}
 
-	userID, err := uuid.Parse(claims.UserID)
-	if err != nil {
-		m.logger.Error("Failed to parse user ID from token", "error", err)
-		return nil, status.Error(codes.Unauthenticated, "invalid refresh token")
+	userID, userErr := uuid.Parse(claims.UserID)
+	sid, sidErr := uuid.Parse(claims.SessionID)
+	refreshID, refreshErr := uuid.Parse(claims.ID)
+	if userErr != nil || sidErr != nil || refreshErr != nil ||
+		userID == uuid.Nil || sid == uuid.Nil || refreshID == uuid.Nil ||
+		claims.Subject != userID.String() {
+		return refreshSession{}, status.Error(codes.Unauthenticated, "invalid refresh token")
 	}
 
-	isValid, err := m.repo.IsRefreshTokenValid(ctx, claims.TokenID, userID)
-	if err != nil || !isValid {
-		m.logger.Warn("Refresh token is revoked or invalid", "user_id", userID.String(), "token_id", claims.TokenID)
-		return nil, status.Error(codes.Unauthenticated, "invalid refresh token")
+	return refreshSession{userID, sid, refreshID, claims.ExpiresAt.Time}, nil
+}
+
+func (am *AuthManager) RefreshToken(ctx context.Context, req *pb.RefreshTokenRequest) (*pb.RefreshTokenResponse, error) {
+	current, err := am.readRefresh(req.GetRefreshToken())
+	if err != nil {
+		return nil, err
 	}
 
-	user, err := m.repo.GetUserByID(ctx, userID)
+	if err := am.sessions.RequireRefresh(ctx, current.userID, current.sid, current.refreshID); err != nil {
+		return nil, am.sessionError(ctx, err)
+	}
+
+	user, err := am.repo.GetUserByID(ctx, current.userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, status.Error(codes.Unauthenticated, "invalid refresh token")
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			m.logger.Error("User not found by ID", "user_id", userID.String(), "error", err)
-			return nil, status.Error(codes.NotFound, "user not found")
-		}
-		m.logger.Error("Failed to get user by ID", "user_id", userID.String(), "error", err)
+		am.logger.ErrorContext(ctx, "Failed to load session user", "error", err)
 		return nil, status.Error(codes.Internal, "failed to get user")
 	}
 
-	accessToken, err := jwtTokens.CreateAccessToken(
-		user.ID,
-		user.Email,
-		user.Role,
-		m.jwtSecret,
-		m.accessTokenExperation,
-	)
+	now := time.Now().UTC().Truncate(time.Second)
+	nextID := uuid.New()
+	tokens, err := am.issuePair(current.userID, current.sid, nextID, user.Email, user.Role, now, current.expiresAt)
 	if err != nil {
-		m.logger.Error("Failed to create new access token", "user_id", userID.String(), "error", err)
-		return nil, status.Errorf(codes.Internal, "failed to create access token")
+		return nil, err
 	}
 
-	m.logger.Info("Access token refreshed successfully", "user_id", userID.String())
+	if err := am.sessions.ChangeRefresh(ctx, current.userID, current.sid, current.refreshID, nextID); err != nil {
+		return nil, am.sessionError(ctx, err)
+	}
+
 	return &pb.RefreshTokenResponse{
-		AccessToken: accessToken,
-		ExpiresIn:   int64(m.accessTokenExperation.Seconds()),
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		ExpiresIn:    tokens.ExpiresIn,
 	}, nil
 
 }
 
-func (m *AuthManager) Logout(ctx context.Context, req *pb.LogoutRequest) (*pb.LogoutResponse, error) {
-	claims, err := jwtTokens.ValidateRefreshToken(req.RefreshToken, m.jwtSecret)
+func (am *AuthManager) Logout(ctx context.Context, req *pb.LogoutRequest) (*pb.LogoutResponse, error) {
+	current, err := am.readRefresh(req.GetRefreshToken())
 	if err != nil {
-		m.logger.Warn("Logout failed: invalid refresh token", "error", err)
-		return nil, status.Error(codes.Unauthenticated, "invalid refresh token")
+		return nil, err
 	}
 
-	userID, err := uuid.Parse(claims.UserID)
-	if err != nil {
-		m.logger.Error("Logout failed: invalid user ID in token", "error", err)
-		return nil, status.Error(codes.Internal, "invalid user id")
+	if err := am.sessions.ChangeRefresh(ctx, current.userID, current.sid, current.refreshID, uuid.Nil); err != nil {
+		return nil, am.sessionError(ctx, err)
 	}
 
-	err = m.repo.RevokeRefreshToken(ctx, claims.TokenID, userID)
-	if err != nil {
-		m.logger.Error("Logout failed: database error while revoking token", "user_id", userID.String(), "error", err)
-		return nil, status.Errorf(codes.Internal, "failed to revoke token")
-	}
-
-	m.logger.Info("Logout successful", "user_id", userID.String())
 	return &pb.LogoutResponse{Success: true}, nil
 }
 
-func (m *AuthManager) ValidateToken(ctx context.Context, req *pb.ValidateTokenRequest) (*pb.ValidateTokenResponse, error) {
-	m.logger.Info("Token validation request")
-
-	accessClaims, err := jwtTokens.ValidateAccessToken(req.Token, m.jwtSecret)
-	if err == nil {
-		m.logger.Info("Access token validated", "user_id", accessClaims.UserID)
+func (am *AuthManager) ValidateToken(ctx context.Context, req *pb.ValidateTokenRequest) (*pb.ValidateTokenResponse, error) {
+	raw := req.GetToken()
+	claims, _, err := session.VerifyAccess(ctx, am.sessions, raw, am.jwtSecret)
+	switch {
+	case err == nil:
 		return &pb.ValidateTokenResponse{
-			IsValid: true,
-			UserId:  accessClaims.UserID,
-			Email:   accessClaims.Email,
-			Role:    accessClaims.Role,
+			IsValid: true, UserId: claims.UserID, Email: claims.Email, Role: claims.Role,
 		}, nil
+	case !errors.Is(err, session.ErrInvalidAccess):
+		return nil, am.sessionError(ctx, err)
 	}
 
-	refreshClaims, refreshErr := jwtTokens.ValidateRefreshToken(req.Token, m.jwtSecret)
-	if refreshErr == nil {
-		userID, parseErr := uuid.Parse(refreshClaims.UserID)
-		if parseErr != nil {
-			m.logger.Error("Failed to parse user ID from refresh token", "user_id", userID.String(), "error", parseErr)
-			return &pb.ValidateTokenResponse{IsValid: false}, status.Error(codes.Internal, "invalid user id")
-		}
-
-		isValid, dbErr := m.repo.IsRefreshTokenValid(ctx, refreshClaims.TokenID, userID)
-		if dbErr != nil || !isValid {
-			m.logger.Warn("Refresh token is revoked", "user_id", refreshClaims.UserID)
-			return &pb.ValidateTokenResponse{IsValid: false}, status.Errorf(codes.Unauthenticated, "invalid token")
-		}
-
-		user, userErr := m.repo.GetUserByID(ctx, userID)
-		if userErr != nil {
-			if errors.Is(userErr, sql.ErrNoRows) {
-				m.logger.Error("User not found by ID", "user_id", userID.String(), "error", err)
-				return &pb.ValidateTokenResponse{IsValid: false}, status.Error(codes.Unauthenticated, "invalid token")
-			}
-			m.logger.Error("Failed to get user by ID", "user_id", userID.String(), "error", err)
-			return &pb.ValidateTokenResponse{IsValid: false}, status.Error(codes.Unauthenticated, "invalid token")
-		}
-
-		m.logger.Info("Refresh token validated", "user_id", refreshClaims.UserID)
-		return &pb.ValidateTokenResponse{
-			IsValid: true,
-			UserId:  refreshClaims.UserID,
-			Email:   user.Email,
-			Role:    user.Role,
-		}, nil
+	current, err := am.readRefresh(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := am.sessions.RequireRefresh(ctx, current.userID, current.sid, current.refreshID); err != nil {
+		return nil, am.sessionError(ctx, err)
 	}
 
-	m.logger.Warn("Token validation failed", "access_token_error", err, "refresh_token_error", refreshErr)
+	user, err := am.repo.GetUserByID(ctx, current.userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, status.Error(codes.Unauthenticated, "invalid refresh token")
+	}
+	if err != nil {
+		am.logger.ErrorContext(ctx, "Failed to load session user", "error", err)
+		return nil, status.Error(codes.Internal, "failed to get user")
+	}
+
 	return &pb.ValidateTokenResponse{
-		IsValid: false,
-	}, status.Error(codes.Unauthenticated, "invalid token")
+		IsValid: true, UserId: current.userID.String(), Email: user.Email, Role: user.Role,
+	}, nil
 }
 
-func (m *AuthManager) GetMe(ctx context.Context, _ *pb.GetMeRequest) (*pb.GetMeResponse, error) {
-	m.logger.Info("GetMe request")
+func (am *AuthManager) GetMe(ctx context.Context, _ *pb.GetMeRequest) (*pb.GetMeResponse, error) {
+	am.logger.Info("GetMe request")
 
 	userID, ok := authctx.UserID(ctx)
 	if !ok {
-		m.logger.Warn("Unauthenticated", "user_id", userID.String())
+		am.logger.Warn("Unauthenticated", "user_id", userID.String())
 		return nil, status.Error(codes.Unauthenticated, "authentication required")
 	}
 
-	user, err := m.repo.GetUserByID(ctx, userID)
+	user, err := am.repo.GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			m.logger.Error("User not found by ID", "user_id", userID.String(), "error", err)
+			am.logger.Error("User not found by ID", "user_id", userID.String(), "error", err)
 			return nil, status.Error(codes.NotFound, "user not found")
 		}
-		m.logger.Error("Failed to get user by ID", "user_id", userID.String(), "error", err)
+		am.logger.Error("Failed to get user by ID", "user_id", userID.String(), "error", err)
 		return nil, status.Error(codes.Internal, "failed to get user")
 	}
 
@@ -377,4 +385,44 @@ func (m *AuthManager) GetMe(ctx context.Context, _ *pb.GetMeRequest) (*pb.GetMeR
 		Role:      user.Role,
 		CreatedAt: user.CreatedAt.Format(time.RFC3339),
 	}, nil
+}
+
+func (m *AuthManager) ListSessions(ctx context.Context, _ *pb.ListSessionsRequest) (*pb.ListSessionsResponse, error) {
+	userID, ok := authctx.UserID(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "authentication required")
+	}
+
+	entries, err := m.sessions.List(ctx, userID)
+	if err != nil {
+		return nil, m.sessionError(ctx, err)
+	}
+
+	result := make([]*pb.Session, 0, len(entries))
+	for _, entry := range entries {
+		result = append(result, &pb.Session{
+			SessionId:       entry.ID.String(),
+			CreatedAtUnixMs: entry.CreatedAtUnixMS,
+		})
+	}
+
+	return &pb.ListSessionsResponse{Sessions: result}, nil
+}
+
+func (m *AuthManager) RevokeSession(ctx context.Context, req *pb.RevokeSessionRequest) (*pb.RevokeSessionResponse, error) {
+	userID, ok := authctx.UserID(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "authentication required")
+	}
+
+	sid, err := uuid.Parse(req.GetSessionId())
+	if err != nil || sid == uuid.Nil {
+		return nil, status.Error(codes.InvalidArgument, "invalid session id")
+	}
+
+	if err := m.sessions.Revoke(ctx, userID, sid); err != nil {
+		return nil, m.sessionError(ctx, err)
+	}
+
+	return &pb.RevokeSessionResponse{Success: true}, nil
 }
