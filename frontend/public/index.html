@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Афиша Eventix. Найдите событие, выберите места и оформите бронирование.">
+  <meta name="theme-color" content="#f8f6f3">
+  <meta name="color-scheme" content="light dark">
+  <script src="/theme.js"></script>
+  <title>Eventix — афиша событий</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="modulepreload" href="/views.js">
+  <link rel="modulepreload" href="/api.js">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Перейти к содержимому</a>
+  <header id="site-header" class="site-header"></header>
+  <main id="content" tabindex="-1">
+    <p class="container initial-status" role="status">Загружаем Eventix…</p>
+    <noscript><p class="container">Для работы афиши включите JavaScript в браузере.</p></noscript>
+  </main>
+  <footer id="site-footer"></footer>
+  <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+  <dialog id="confirmation" aria-labelledby="confirmation-title"></dialog>
+</body>
+</html>
