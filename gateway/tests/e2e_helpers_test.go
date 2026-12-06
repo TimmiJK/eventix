@@ -26,18 +26,20 @@ type e2eGateway struct {
 	GatewayURL string
 }
 
-func startAuthGateway(t *testing.T) string {
+func startAuthGateway(t *testing.T) e2eGateway {
 	t.Helper()
-	_, backendEnv := startE2EStorage(t)
-	authAddr := startE2EAuth(t, backendEnv)
-	return startE2EGateway(t, authAddr, unavailableAddress, unavailableAddress)
+	db, backendEnv := startE2EStorage(t)
+	kafkaEnv := e2eKafkaEnv(unavailableAddress, helpers.NewTestKafkaTLS(t))
+	authAddr := startE2EAuth(t, backendEnv, kafkaEnv)
+	return e2eGateway{DB: db, GatewayURL: startE2EGateway(t, authAddr, unavailableAddress, unavailableAddress)}
 }
 
 func startCatalogGateway(t *testing.T) e2eGateway {
 	t.Helper()
 	db, backendEnv := startE2EStorage(t)
-	authAddr := startE2EAuth(t, backendEnv)
-	catalogAddr := startE2ECatalog(t, backendEnv, e2eKafkaEnv(unavailableAddress, helpers.NewTestKafkaTLS(t)))
+	kafkaEnv := e2eKafkaEnv(unavailableAddress, helpers.NewTestKafkaTLS(t))
+	authAddr := startE2EAuth(t, backendEnv, kafkaEnv)
+	catalogAddr := startE2ECatalog(t, backendEnv, kafkaEnv)
 	return e2eGateway{DB: db, GatewayURL: startE2EGateway(t, authAddr, catalogAddr, unavailableAddress)}
 }
 
@@ -47,11 +49,13 @@ func startE2EStorage(t *testing.T) (*sql.DB, []string) {
 	return db, append(env, "REDIS_URL="+helpers.StartTestRedis(t))
 }
 
-func startE2EAuth(t *testing.T, backendEnv []string) string {
+func startE2EAuth(t *testing.T, backendEnv, kafkaEnv []string) string {
 	t.Helper()
-	env := slices.Concat(backendEnv, []string{
+	env := slices.Concat(backendEnv, kafkaEnv, []string{
 		"JWT_ACCESS_TOKEN_EXPIRATION=15m",
 		"JWT_REFRESH_TOKEN_EXPIRATION=60m",
+		"EMAIL_OTP_HMAC_KEY=" + helpers.TestEmailHMACKey,
+		"EMAIL_DELIVERY_KEY=" + helpers.TestEmailDeliveryKey,
 	})
 	addr, _ := startE2EProcess(t, "auth", "services/auth/cmd", "AUTH_GRPC_PORT", env)
 	return addr

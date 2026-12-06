@@ -147,6 +147,10 @@ type EventSeatsPage {
     nextAfterSeatNumber: Int64
 }
 
+type RegisterPayload {
+  verificationId: ID!
+}
+
 type Session {
     sessionId: ID!
     createdAtUnixMs: Int64!
@@ -165,11 +169,13 @@ type Query {
 }
 
 type Mutation {
-    register(input: RegisterInput!): AuthPayload!
+    register(input: RegisterInput!): RegisterPayload!
     login(input: LoginInput!): AuthPayload!
     logout(refreshToken: String!): Boolean!
     refreshToken(input: RefreshTokenInput!): RefreshTokenPayload!
     revokeSession(id: ID!): Boolean!
+    verifyEmail(verificationId: ID!, code: String!): Boolean!
+    resendVerification(verificationId: ID!): Boolean!
     
     createEvent(input: CreateEventInput!): Event!
     updateEvent(id: ID!, input: UpdateEventInput!): Event!

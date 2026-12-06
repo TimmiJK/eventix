@@ -20,24 +20,19 @@ import (
 )
 
 // Register is the resolver for the register field.
-func (r *mutationResolver) Register(ctx context.Context, input model.RegisterInput) (*model.AuthPayload, error) {
-	grpcReq := authPb.RegisterRequest{
+func (r *mutationResolver) Register(ctx context.Context, input model.RegisterInput) (*model.RegisterPayload, error) {
+	grpcReq := &authPb.RegisterRequest{
 		Email:    input.Email,
 		Password: input.Password,
 		Name:     input.Name,
 	}
 
-	grpcResp, err := r.Clients.Auth.Register(ctx, &grpcReq)
+	resp, err := r.Clients.Auth.Register(ctx, grpcReq)
 	if err != nil {
 		return nil, handleGRPCError(err)
 	}
 
-	return &model.AuthPayload{
-		UserID:       grpcResp.GetUserId(),
-		AccessToken:  grpcResp.GetAccessToken(),
-		RefreshToken: grpcResp.GetRefreshToken(),
-		ExpiresIn:    grpcResp.GetExpiresIn(),
-	}, nil
+	return &model.RegisterPayload{VerificationID: resp.GetVerificationId()}, nil
 }
 
 // Login is the resolver for the login field.
@@ -101,6 +96,31 @@ func (r *mutationResolver) RevokeSession(ctx context.Context, id string) (bool, 
 	}
 
 	return grpcResp.GetSuccess(), nil
+}
+
+// VerifyEmail is the resolver for the verifyEmail field.
+func (r *mutationResolver) VerifyEmail(ctx context.Context, verificationID string, code string) (bool, error) {
+	resp, err := r.Clients.Auth.VerifyEmail(ctx, &authPb.VerifyEmailRequest{
+		VerificationId: verificationID,
+		Code:           code,
+	})
+	if err != nil {
+		return false, handleGRPCError(err)
+	}
+
+	return resp.GetVerified(), nil
+}
+
+// ResendVerification is the resolver for the resendVerification field.
+func (r *mutationResolver) ResendVerification(ctx context.Context, verificationID string) (bool, error) {
+	resp, err := r.Clients.Auth.ResendVerification(ctx, &authPb.ResendVerificationRequest{
+		VerificationId: verificationID,
+	})
+	if err != nil {
+		return false, handleGRPCError(err)
+	}
+
+	return resp.GetAccepted(), nil
 }
 
 // CreateEvent is the resolver for the createEvent field.
