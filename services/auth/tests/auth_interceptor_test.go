@@ -199,19 +199,27 @@ func TestAuthInterceptor_GetMe(t *testing.T) {
 func TestAuthInterceptor_MethodPolicy(t *testing.T) {
 	check := interceptor.AuthInterceptor("test-secret", helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error { return nil }))
 
-	t.Run("RefreshDoesNotRequireAccessToken", func(t *testing.T) {
-		req := &pb.RefreshTokenRequest{}
-		info := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_RefreshToken_FullMethodName}
-		expected := &pb.RefreshTokenResponse{}
-		resp, err := check(context.Background(), req, info, func(ctx context.Context, input any) (any, error) {
-			_, authenticated := authctx.UserID(ctx)
-			assert.False(t, authenticated)
-			assert.Same(t, req, input)
-			return expected, nil
+	for _, tc := range []struct {
+		name   string
+		method string
+		req    any
+	}{
+		{"RefreshDoesNotRequireAccessToken", pb.AuthService_RefreshToken_FullMethodName, &pb.RefreshTokenRequest{}},
+		{"VerifyEmailDoesNotRequireAccessToken", pb.AuthService_VerifyEmail_FullMethodName, &pb.VerifyEmailRequest{}},
+		{"ResendVerificationDoesNotRequireAccessToken", pb.AuthService_ResendVerification_FullMethodName, &pb.ResendVerificationRequest{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &grpc.UnaryServerInfo{FullMethod: tc.method}
+			resp, err := check(t.Context(), tc.req, info, func(ctx context.Context, input any) (any, error) {
+				_, authenticated := authctx.UserID(ctx)
+				assert.False(t, authenticated)
+				assert.Same(t, tc.req, input)
+				return "ok", nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "ok", resp)
 		})
-		require.NoError(t, err)
-		assert.Same(t, expected, resp)
-	})
+	}
 
 	t.Run("UnknownMethod", func(t *testing.T) {
 		info := &grpc.UnaryServerInfo{FullMethod: "/auth.AuthService/Unknown"}

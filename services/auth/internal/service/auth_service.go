@@ -2,19 +2,26 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math/big"
 	"regexp"
+	"strings"
 	"time"
 
+	"eventix/pkg/emailverification"
 	jwtTokens "eventix/pkg/jwt"
 	"eventix/pkg/session"
 	pb "eventix/proto/auth/pb"
 
 	"eventix/services/auth/internal/authctx"
+	"eventix/services/auth/internal/models"
 	"eventix/services/auth/internal/repository"
 
 	"github.com/google/uuid"
@@ -30,6 +37,8 @@ type AuthManager struct {
 	accessTokenExperation  time.Duration
 	refreshTokenExperation time.Duration
 	sessions               session.SessionStore
+	otpMACKey              []byte
+	emailCodec             *emailverification.Codec
 	pb.UnimplementedAuthServiceServer
 }
 
@@ -55,7 +64,7 @@ var defaultArgon2Params = Argon2Params{
 	KeyLength:   32,
 }
 
-func NewAuthManager(repo repository.Repository, logger *slog.Logger, secret string, accessTokenExp time.Duration, refreshTokenExp time.Duration, session session.SessionStore) *AuthManager {
+func NewAuthManager(repo repository.Repository, logger *slog.Logger, secret string, accessTokenExp time.Duration, refreshTokenExp time.Duration, session session.SessionStore, otpMACKey []byte, emailCodec *emailverification.Codec) *AuthManager {
 	return &AuthManager{
 		repo:                   repo,
 		logger:                 logger,
@@ -63,6 +72,8 @@ func NewAuthManager(repo repository.Repository, logger *slog.Logger, secret stri
 		accessTokenExperation:  accessTokenExp,
 		refreshTokenExperation: refreshTokenExp,
 		sessions:               session,
+		otpMACKey:              otpMACKey,
+		emailCodec:             emailCodec,
 	}
 }
 
@@ -152,70 +163,55 @@ func isValidEmail(email string) bool {
 }
 
 func (am *AuthManager) Register(ctx context.Context, req *pb.RegisterRequest) (*pb.RegisterResponse, error) {
-	am.logger.Info("Registration attempt", "email", req.Email)
+	email := strings.TrimSpace(req.GetEmail())
+	name := strings.TrimSpace(req.GetName())
+	password := req.GetPassword()
 
-	if req.Email == "" || !isValidEmail(req.Email) {
-		am.logger.Warn("Registration failed: invalid email format", "email", req.Email)
+	if len(email) > 254 || !isValidEmail(email) {
 		return nil, status.Error(codes.InvalidArgument, "invalid email format")
 	}
 
-	if req.Password == "" || len(req.Password) < 10 {
-		am.logger.Warn("Registration failed: weak password", "email", req.Email)
+	if len(password) < 10 {
 		return nil, status.Error(codes.InvalidArgument, "password must be at least 10 characters")
 	}
 
-	if req.Name == "" {
-		am.logger.Warn("Registration failed: empty name", "email", req.Email)
+	if name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 
-	pass, err := hashPass(req.Password, defaultArgon2Params)
+	hash, err := hashPass(password, defaultArgon2Params)
 	if err != nil {
-		am.logger.Error("Failed to hash password", "email", req.Email, "error", err)
-		return nil, status.Errorf(codes.Internal, "failed to create account")
+		return nil, status.Error(codes.Internal, "failed to create account")
 	}
 
-	id, err := am.repo.CreateUser(ctx, req.Email, req.Name, "user", pass)
+	v, err := am.issueVerification(uuid.New(), email)
 	if err != nil {
-		if errors.Is(err, repository.ErrEmailTaken) {
-			am.logger.Warn("Registration failed: email already exists", "email", req.Email)
-			return nil, status.Error(codes.InvalidArgument, "unable to create account")
-		}
-		am.logger.Error("Registration failed: database error", "email", req.Email, "error", err)
-		return nil, status.Errorf(codes.Internal, "failed to create user")
+		return nil, status.Error(codes.Internal, "failed to prepare registration")
 	}
 
-	tokens, err := am.createToken(ctx, id, req.Email, "user")
-	if err != nil {
-		am.logger.Error("Failed to create tokens after registration", "user_id", id.String(), "error", err)
-		return nil, err
+	if err := am.repo.CreatePendingUser(ctx, email, name, hash, v); err != nil {
+		am.logger.ErrorContext(ctx, "Create pending registration failed")
+		return nil, status.Error(codes.Internal, "failed to create account")
 	}
-
-	am.logger.Info("Registration successful", "user_id", id.String(), "email", req.Email)
-	return &pb.RegisterResponse{
-		UserId:       id.String(),
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		ExpiresIn:    tokens.ExpiresIn,
-	}, nil
+	return &pb.RegisterResponse{VerificationId: v.ID.String()}, nil
 }
 
 func (am *AuthManager) Login(ctx context.Context, req *pb.LoginRequest) (*pb.LoginResponse, error) {
-	am.logger.Info("Login attempt", "email", req.Email)
-	if req.Email == "" {
-		am.logger.Warn("Login failed: empty email", "email", req.Email)
+	email := strings.TrimSpace(req.GetEmail())
+	password := req.GetPassword()
+
+	if email == "" {
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
 	}
-	if req.Password == "" {
-		am.logger.Warn("Login failed: empty password", "email", req.Email)
+	if password == "" {
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
 	}
 
-	usr, err := am.repo.GetUserByEmail(ctx, req.Email)
+	usr, err := am.repo.GetUserByEmail(ctx, email)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		_ = argon2.IDKey(
-			[]byte(req.Password),
+			[]byte(password),
 			make([]byte, defaultArgon2Params.SaltLength),
 			defaultArgon2Params.Iterations,
 			defaultArgon2Params.Memory,
@@ -229,18 +225,20 @@ func (am *AuthManager) Login(ctx context.Context, req *pb.LoginRequest) (*pb.Log
 		return nil, status.Error(codes.Internal, "failed to log in")
 	}
 
-	if !verifyPass(usr.Password, req.Password, defaultArgon2Params) {
-		am.logger.Warn("Login failed: invalid password", "email", req.Email)
+	if !verifyPass(usr.Password, password, defaultArgon2Params) {
 		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
+	}
+
+	if usr.EmailVerifiedAt == nil {
+		return nil, status.Error(codes.FailedPrecondition, "email verification required")
 	}
 
 	tokens, err := am.createToken(ctx, usr.ID, usr.Email, usr.Role)
 	if err != nil {
-		am.logger.Error("Login failed: token creation error", "user_id", usr.ID.String(), "error", err)
+		am.logger.ErrorContext(ctx, "Login failed: token creation error", "error", err)
 		return nil, err
 	}
 
-	am.logger.Info("Login successful", "user_id", usr.ID.String(), "email", req.Email)
 	return &pb.LoginResponse{
 		UserId:       usr.ID.String(),
 		AccessToken:  tokens.AccessToken,
@@ -360,21 +358,17 @@ func (am *AuthManager) ValidateToken(ctx context.Context, req *pb.ValidateTokenR
 }
 
 func (am *AuthManager) GetMe(ctx context.Context, _ *pb.GetMeRequest) (*pb.GetMeResponse, error) {
-	am.logger.Info("GetMe request")
-
 	userID, ok := authctx.UserID(ctx)
 	if !ok {
-		am.logger.Warn("Unauthenticated", "user_id", userID.String())
 		return nil, status.Error(codes.Unauthenticated, "authentication required")
 	}
 
 	user, err := am.repo.GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			am.logger.Error("User not found by ID", "user_id", userID.String(), "error", err)
 			return nil, status.Error(codes.NotFound, "user not found")
 		}
-		am.logger.Error("Failed to get user by ID", "user_id", userID.String(), "error", err)
+		am.logger.ErrorContext(ctx, "Failed to get user by ID", "error", err)
 		return nil, status.Error(codes.Internal, "failed to get user")
 	}
 
@@ -425,4 +419,80 @@ func (m *AuthManager) RevokeSession(ctx context.Context, req *pb.RevokeSessionRe
 	}
 
 	return &pb.RevokeSessionResponse{Success: true}, nil
+}
+
+func (am *AuthManager) codeMAC(id uuid.UUID, code string) []byte {
+	mac := hmac.New(sha256.New, am.otpMACKey)
+	_, _ = mac.Write([]byte("eventix:verify-email:v1:"))
+	_, _ = mac.Write(id[:])
+	_, _ = mac.Write([]byte(code))
+
+	return mac.Sum(nil)
+}
+
+func (am *AuthManager) issueVerification(id uuid.UUID, email string) (models.EmailVerification, error) {
+	number, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return models.EmailVerification{}, err
+	}
+
+	code := fmt.Sprintf("%06d", number.Int64())
+
+	v := models.EmailVerification{
+		ID:        id,
+		MessageID: uuid.New(),
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+		CodeMAC:   am.codeMAC(id, code),
+	}
+
+	v.Payload, err = am.emailCodec.Seal(v.MessageID, emailverification.Delivery{
+		Recipient: email,
+		Code:      code,
+		ExpiresAt: v.ExpiresAt,
+	})
+
+	return v, err
+}
+
+func (am *AuthManager) VerifyEmail(ctx context.Context, req *pb.VerifyEmailRequest) (*pb.VerifyEmailResponse, error) {
+	id, err := uuid.Parse(req.GetVerificationId())
+	code := req.GetCode()
+	if err != nil || id == uuid.Nil || !emailverification.ValidCode(code) {
+		return &pb.VerifyEmailResponse{}, nil
+	}
+
+	ok, err := am.repo.VerifyEmailCode(ctx, id, am.codeMAC(id, code))
+	if err != nil {
+		am.logger.ErrorContext(ctx, "Verify email failed")
+		return nil, status.Error(codes.Internal, "failed to verify email")
+	}
+
+	return &pb.VerifyEmailResponse{Verified: ok}, nil
+}
+
+func (am *AuthManager) ResendVerification(ctx context.Context, req *pb.ResendVerificationRequest) (*pb.ResendVerificationResponse, error) {
+	accepted := &pb.ResendVerificationResponse{Accepted: true}
+	id, err := uuid.Parse(req.GetVerificationId())
+	if err != nil || id == uuid.Nil {
+		return accepted, nil
+	}
+
+	email, err := am.repo.PendingEmail(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return accepted, nil
+	}
+	if err != nil {
+		return nil, status.Error(codes.Internal, "failed to prepare verification")
+	}
+
+	v, err := am.issueVerification(id, email)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "failed to prepare verification")
+	}
+
+	if err := am.repo.RotateEmailVerification(ctx, v); err != nil {
+		return nil, status.Error(codes.Internal, "failed to prepare verification")
+	}
+
+	return accepted, nil
 }

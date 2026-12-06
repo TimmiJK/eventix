@@ -24,7 +24,8 @@ func AuthInterceptor(secret string, sessions session.ActiveReader) grpc.UnarySer
 		switch info.FullMethod {
 		case pb.AuthService_GetMe_FullMethodName, pb.AuthService_ListSessions_FullMethodName, pb.AuthService_RevokeSession_FullMethodName:
 		case pb.AuthService_Register_FullMethodName, pb.AuthService_Login_FullMethodName, pb.AuthService_Logout_FullMethodName,
-			pb.AuthService_RefreshToken_FullMethodName, pb.AuthService_ValidateToken_FullMethodName, grpc_health_v1.Health_Check_FullMethodName:
+			pb.AuthService_RefreshToken_FullMethodName, pb.AuthService_ValidateToken_FullMethodName, pb.AuthService_VerifyEmail_FullMethodName,
+			pb.AuthService_ResendVerification_FullMethodName, grpc_health_v1.Health_Check_FullMethodName:
 			return handler(ctx, req)
 		default:
 			return nil, status.Error(codes.PermissionDenied, "method is not allowed")

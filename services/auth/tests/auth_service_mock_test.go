@@ -5,11 +5,12 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"eventix/pkg/emailverification"
+	"eventix/pkg/helpers"
 	pb "eventix/proto/auth/pb"
 	"eventix/services/auth/internal/authctx"
 	"eventix/services/auth/internal/models"
 	"eventix/services/auth/internal/repository"
-	auth "eventix/services/auth/internal/service"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -39,7 +40,7 @@ func TestAuthManager_Login_RepositoryAndPasswordFailures(t *testing.T) {
 			repo := &MockRepository{MockGetUserByEmail: func(context.Context, string) (models.User, error) {
 				return tt.user, tt.repoErr
 			}}
-			manager := auth.NewAuthManager(repo, slog.New(slog.DiscardHandler), "test-secret", time.Minute, time.Hour, &mockSessions{})
+			manager := newTestAuthManager(t, repo, slog.New(slog.DiscardHandler), "test-secret", time.Minute, time.Hour, &mockSessions{})
 
 			resp, err := manager.Login(context.Background(), &pb.LoginRequest{
 				Email: "test@example.com", Password: "wrongpassword123",
@@ -54,13 +55,13 @@ func TestAuthManager_Login_RepositoryAndPasswordFailures(t *testing.T) {
 
 type MockRepository struct {
 	repository.Repository
-	MockCreateUser     func(ctx context.Context, email string, name string, password []byte) (uuid.UUID, error)
-	MockGetUserByEmail func(ctx context.Context, email string) (models.User, error)
-	MockGetUserByID    func(ctx context.Context, userID uuid.UUID) (models.User, error)
+	MockCreatePendingUser func(context.Context, string, string, []byte, models.EmailVerification) error
+	MockGetUserByEmail    func(ctx context.Context, email string) (models.User, error)
+	MockGetUserByID       func(ctx context.Context, userID uuid.UUID) (models.User, error)
 }
 
-func (m *MockRepository) CreateUser(ctx context.Context, email, name string, role string, password []byte) (uuid.UUID, error) {
-	return m.MockCreateUser(ctx, email, name, password)
+func (m *MockRepository) CreatePendingUser(ctx context.Context, email, name string, password []byte, v models.EmailVerification) error {
+	return m.MockCreatePendingUser(ctx, email, name, password, v)
 }
 func (m *MockRepository) GetUserByEmail(ctx context.Context, email string) (models.User, error) {
 	return m.MockGetUserByEmail(ctx, email)
@@ -71,13 +72,11 @@ func (m *MockRepository) GetUserByID(ctx context.Context, userID uuid.UUID) (mod
 
 func TestAuthManager_Register(t *testing.T) {
 	mockRepo := &MockRepository{
-		MockCreateUser: func(ctx context.Context, email, name string, password []byte) (uuid.UUID, error) {
-			return uuid.New(), nil
-		},
+		MockCreatePendingUser: func(context.Context, string, string, []byte, models.EmailVerification) error { return nil },
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{createErr: errors.New("Redis unavailable")})
+	manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{createErr: errors.New("Redis unavailable")})
 
 	t.Run("InvalidEmail", func(t *testing.T) {
 		tests := []struct {
@@ -157,31 +156,25 @@ func TestAuthManager_Register(t *testing.T) {
 		assert.Equal(t, "name is required", st.Message())
 	})
 
-	t.Run("SessionStorageUnavailable", func(t *testing.T) {
+	t.Run("RegistersWhenSessionStorageIsUnavailable", func(t *testing.T) {
 		req := &pb.RegisterRequest{
 			Email:    "testemail@test.com",
 			Password: "strongpassword1255",
 			Name:     "Test",
 		}
 		resp, err := manager.Register(context.Background(), req)
-		assert.Nil(t, resp)
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
-		assert.Equal(t, "session storage unavailable", st.Message())
+		require.NoError(t, err)
+		assert.NotEmpty(t, resp.GetVerificationId())
 	})
 }
 
 func TestAuthManager_Register_ValidPassword_10Symbols(t *testing.T) {
 	mockRepo := &MockRepository{
-		MockCreateUser: func(ctx context.Context, email, name string, password []byte) (uuid.UUID, error) {
-			return uuid.New(), nil
-		},
+		MockCreatePendingUser: func(context.Context, string, string, []byte, models.EmailVerification) error { return nil },
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+	manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	req := &pb.RegisterRequest{
 		Email:    "testemail@test.com",
@@ -194,30 +187,33 @@ func TestAuthManager_Register_ValidPassword_10Symbols(t *testing.T) {
 }
 
 func TestAuthManager_Register_Success(t *testing.T) {
-	expectedID := uuid.New()
+	var verificationID uuid.UUID
 	mockRepo := &MockRepository{
-		MockCreateUser: func(ctx context.Context, email, name string, password []byte) (uuid.UUID, error) {
-			return expectedID, nil
+		MockCreatePendingUser: func(_ context.Context, email, name string, hash []byte, v models.EmailVerification) error {
+			assert.Equal(t, "test@example.com", email)
+			assert.Equal(t, "Test User", name)
+			assert.NotEmpty(t, hash)
+			require.NotEqual(t, uuid.Nil, v.ID)
+			require.NotEqual(t, uuid.Nil, v.MessageID)
+			assert.Len(t, v.CodeMAC, 32)
+			delivery, err := helpers.TestEmailCodec(t).Open(v.MessageID, v.Payload)
+			require.NoError(t, err)
+			assert.Equal(t, email, delivery.Recipient)
+			assert.True(t, emailverification.ValidCode(delivery.Code))
+			assert.Equal(t, v.ExpiresAt, delivery.ExpiresAt)
+			verificationID = v.ID
+			return nil
 		},
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
-
-	req := &pb.RegisterRequest{
-		Email:    "test@example.com",
-		Password: "strongpassword123",
-		Name:     "Test User",
-	}
-
-	resp, err := manager.Register(context.Background(), req)
-
+	manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+	resp, err := manager.Register(t.Context(), &pb.RegisterRequest{
+		Email: "test@example.com", Password: "strongpassword123", Name: "Test User",
+	})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.Equal(t, expectedID.String(), resp.UserId)
-	assert.NotEmpty(t, resp.AccessToken)
-	assert.NotEmpty(t, resp.RefreshToken)
-	assert.Equal(t, int64(900), resp.ExpiresIn)
+	assert.Equal(t, verificationID.String(), resp.GetVerificationId())
 }
 
 func TestAuthManager_Login(t *testing.T) {
@@ -232,7 +228,7 @@ func TestAuthManager_Login(t *testing.T) {
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+	manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	t.Run("EmptyFields", func(t *testing.T) {
 		tests := []struct {
@@ -283,19 +279,21 @@ func TestAuthManager_Login_Success(t *testing.T) {
 	rand.Read(salt)
 	hashedPass := argon2.IDKey([]byte("strongpassword123"), salt, 1, 64*1024, 4, 32)
 	storedPass := append(salt, hashedPass...)
+	verifiedAt := time.Now()
 
 	mockRepo := &MockRepository{
 		MockGetUserByEmail: func(ctx context.Context, email string) (models.User, error) {
 			return models.User{
-				ID:       userID,
-				Email:    "test@example.com",
-				Password: storedPass,
+				ID:              userID,
+				Email:           "test@example.com",
+				Password:        storedPass,
+				EmailVerifiedAt: &verifiedAt,
 			}, nil
 		},
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+	manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	req := &pb.LoginRequest{
 		Email:    "test@example.com",
@@ -309,6 +307,14 @@ func TestAuthManager_Login_Success(t *testing.T) {
 	assert.Equal(t, userID.String(), resp.UserId)
 	assert.NotEmpty(t, resp.AccessToken)
 	assert.NotEmpty(t, resp.RefreshToken)
+
+	t.Run("SessionStorageUnavailable", func(t *testing.T) {
+		manager := newTestAuthManager(t, mockRepo, logger, "test-secret", time.Minute, time.Hour,
+			&mockSessions{createErr: errors.New("Redis unavailable")})
+		resp, err := manager.Login(t.Context(), req)
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		assert.Nil(t, resp)
+	})
 }
 
 func TestAuthManager_GetMe_Success(t *testing.T) {
@@ -326,7 +332,7 @@ func TestAuthManager_GetMe_Success(t *testing.T) {
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+	manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	ctx := authctx.WithUserID(context.Background(), userID)
 	resp, err := manager.GetMe(ctx, &pb.GetMeRequest{})
@@ -348,10 +354,10 @@ func TestAuthManager_GetMe_Error(t *testing.T) {
 	}
 
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+	manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 	t.Run("Unauthenticated", func(t *testing.T) {
-		manager := auth.NewAuthManager(&MockRepository{}, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+		manager := newTestAuthManager(t, &MockRepository{}, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 
 		resp, err := manager.GetMe(context.Background(), &pb.GetMeRequest{})
 		require.Error(t, err)
@@ -383,7 +389,7 @@ func TestAuthManager_GetMe_Error(t *testing.T) {
 		}
 
 		logger := slog.New(slog.DiscardHandler)
-		manager := auth.NewAuthManager(mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
+		manager := newTestAuthManager(t, mockRepo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, &mockSessions{})
 		ctx := authctx.WithUserID(context.Background(), uuid.New())
 		resp, err := manager.GetMe(ctx, &pb.GetMeRequest{})
 		require.Error(t, err)
