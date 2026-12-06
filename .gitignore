@@ -27,3 +27,7 @@ deployments/kafka/
 # log
 *.log
 logs
+
+#frontend
+node_modules/
+.pnpm-store/

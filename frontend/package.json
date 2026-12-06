@@ -1,0 +1,11 @@
+{
+  "name": "eventix-frontend",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check session.mjs && node --check public/theme.js && node --check public/api.js && node --check public/views.js && node --check public/app.js"
+  }
+}
