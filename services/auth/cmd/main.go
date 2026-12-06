@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"eventix/pkg/emailverification"
+	"eventix/pkg/kafkaevent"
 	"eventix/pkg/postgres"
 	"eventix/pkg/servicehealth"
 	"eventix/pkg/session"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/segmentio/kafka-go"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -124,8 +127,17 @@ func run() error {
 		return fmt.Errorf("listen on Authentication gRPC port %s: %w", grpcPort, err)
 	}
 
+	otpKey, err := emailverification.ParseKey(os.Getenv("EMAIL_OTP_HMAC_KEY"))
+	if err != nil {
+		return fmt.Errorf("load EMAIL_OTP_HMAC_KEY: %w", err)
+	}
+	emailCodec, err := emailverification.NewCodec(os.Getenv("EMAIL_DELIVERY_KEY"))
+	if err != nil {
+		return fmt.Errorf("load EMAIL_DELIVERY_KEY: %w", err)
+	}
+
 	repo := storage.NewPostgresStorage(db)
-	authManager := service.NewAuthManager(repo, logger, jwtSecret, accessExp, refreshExp, sessions)
+	authManager := service.NewAuthManager(repo, logger, jwtSecret, accessExp, refreshExp, sessions, otpKey, emailCodec)
 
 	grpcServer := grpc.NewServer(
 		grpc.ChainUnaryInterceptor(
@@ -160,6 +172,33 @@ func run() error {
 	}()
 
 	reflection.Register(grpcServer)
+
+	broker := os.Getenv("KAFKA_ADDR")
+	if broker == "" {
+		return errors.New("KAFKA_ADDR is required")
+	}
+	tlsConfig, err := kafkaevent.LoadServiceClientTLS()
+	if err != nil {
+		return fmt.Errorf("configure Kafka TLS: %w", err)
+	}
+
+	transport := &kafka.Transport{TLS: tlsConfig}
+	defer transport.CloseIdleConnections()
+
+	relay := kafkaevent.NewAuthEmailRelay(db, broker, logger, transport)
+	relayCtx, cancelRelay := context.WithCancel(serviceCtx)
+	relayDone := make(chan struct{})
+	go func() {
+		defer close(relayDone)
+		relay.Run(relayCtx)
+	}()
+	defer func() {
+		cancelRelay()
+		<-relayDone
+		if err := relay.Close(); err != nil {
+			logger.Error("Close Auth outbox relay failed", "error", err)
+		}
+	}()
 
 	serveErr := make(chan error, 1)
 	go func() {

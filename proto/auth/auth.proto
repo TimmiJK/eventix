@@ -11,10 +11,7 @@ message RegisterRequest {
 }
 
 message RegisterResponse {
-    string user_id = 1;
-    string access_token = 2;
-    string refresh_token = 3;
-    int64 expires_in = 4;
+    string verification_id = 1;
 }
 
 message LoginRequest {
@@ -87,6 +84,23 @@ message RevokeSessionResponse {
     bool success = 1;
 }
 
+message VerifyEmailRequest {
+    string verification_id = 1;
+    string code = 2;
+}
+
+message VerifyEmailResponse {
+    bool verified = 1;
+}
+
+message ResendVerificationRequest {
+    string verification_id = 1;
+}
+
+message ResendVerificationResponse {
+    bool accepted = 1;
+}
+
 service AuthService {
     rpc Register(RegisterRequest) returns (RegisterResponse);
     rpc Login(LoginRequest) returns (LoginResponse);
@@ -96,4 +110,6 @@ service AuthService {
     rpc GetMe(GetMeRequest) returns (GetMeResponse);
     rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
     rpc RevokeSession(RevokeSessionRequest) returns (RevokeSessionResponse);
+    rpc VerifyEmail(VerifyEmailRequest) returns (VerifyEmailResponse);
+    rpc ResendVerification(ResendVerificationRequest) returns (ResendVerificationResponse);
 }

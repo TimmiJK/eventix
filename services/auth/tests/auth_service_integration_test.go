@@ -8,7 +8,6 @@ import (
 	"eventix/proto/auth/pb"
 	"eventix/services/auth/internal/authctx"
 	"eventix/services/auth/internal/repository"
-	auth "eventix/services/auth/internal/service"
 	"log/slog"
 	"testing"
 	"time"
@@ -33,7 +32,7 @@ func TestGRPCServiceAuth(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
 
 	ctxReq := context.Background()
 	email := "test@example.com"
@@ -48,10 +47,11 @@ func TestGRPCServiceAuth(t *testing.T) {
 
 		resp, err := authManager.Register(ctxReq, req)
 		require.NoError(t, err)
-		assert.NotEmpty(t, resp.UserId)
-		assert.NotEmpty(t, resp.AccessToken)
-		assert.NotEmpty(t, resp.RefreshToken)
-		assert.NotEmpty(t, resp.ExpiresIn)
+		require.NotEmpty(t, resp.GetVerificationId())
+
+		_, err = authManager.Login(ctxReq, &pb.LoginRequest{Email: email, Password: password})
+		require.Equal(t, codes.FailedPrecondition, status.Code(err))
+		confirmTestEmail(t, db, authManager, resp.GetVerificationId())
 	})
 
 	t.Run("InvalidPasswordForLogin", func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestAuthCreateUser_Error(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
 
 	ctxReq := context.Background()
 
@@ -126,27 +126,20 @@ func TestAuthCreateUser_Error(t *testing.T) {
 			Name:     "test user",
 		}
 
-		resp1, err1 := authManager.Register(ctxReq, req1)
-		require.NoError(t, err1)
-		assert.NotEmpty(t, resp1.UserId)
-		assert.NotEmpty(t, resp1.AccessToken)
-		assert.NotEmpty(t, resp1.RefreshToken)
-		assert.NotEmpty(t, resp1.ExpiresIn)
+		first, err := authManager.Register(ctxReq, req1)
+		require.NoError(t, err)
+		second, err := authManager.Register(ctxReq, req1)
+		require.NoError(t, err)
+		require.NotEmpty(t, first.GetVerificationId())
+		require.NotEmpty(t, second.GetVerificationId())
+		assert.NotEqual(t, first.GetVerificationId(), second.GetVerificationId())
 
-		req2 := &pb.RegisterRequest{
-			Email:    "test@example.com",
-			Password: "testintegrationpassword135",
-			Name:     "test user",
-		}
-
-		resp2, err2 := authManager.Register(ctxReq, req2)
-		assert.Nil(t, resp2)
-		require.Error(t, err2)
-
-		st, ok := status.FromError(err2)
-		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
-		assert.Equal(t, "unable to create account", st.Message())
+		var users, deliveries int
+		require.NoError(t, db.QueryRowContext(t.Context(), `
+			SELECT (SELECT count(*) FROM users WHERE email = $1), (SELECT count(*) FROM auth_outbox)
+		`, req1.GetEmail()).Scan(&users, &deliveries))
+		assert.Equal(t, 1, users)
+		assert.Equal(t, 1, deliveries)
 	})
 
 	t.Run("RegisterDbError", func(t *testing.T) {
@@ -165,7 +158,7 @@ func TestAuthCreateUser_Error(t *testing.T) {
 		st, ok := status.FromError(err)
 		require.True(t, ok)
 		assert.Equal(t, codes.Internal, st.Code())
-		assert.Contains(t, st.Message(), "failed to create user")
+		assert.Contains(t, st.Message(), "failed to create account")
 	})
 }
 
@@ -174,7 +167,7 @@ func TestAuthLogin_UnknownEmail(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
 
 	ctx := context.Background()
 
@@ -186,10 +179,7 @@ func TestAuthLogin_UnknownEmail(t *testing.T) {
 
 	respReg, err := authManager.Register(ctx, reqReg)
 	require.NoError(t, err)
-	assert.NotEmpty(t, respReg.UserId)
-	assert.NotEmpty(t, respReg.AccessToken)
-	assert.NotEmpty(t, respReg.RefreshToken)
-	assert.NotEmpty(t, respReg.ExpiresIn)
+	require.NotEmpty(t, respReg.GetVerificationId())
 
 	reqLog := &pb.LoginRequest{
 		Email:    "newtestemail@test.com",
@@ -265,24 +255,11 @@ func TestAuthRefreshToken(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 1*time.Second, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 1*time.Second, 7*24*time.Hour, integrationSessions(t))
 
 	ctx := context.Background()
 
 	t.Run("InvalidRefreshToken", func(t *testing.T) {
-
-		reqReg := &pb.RegisterRequest{
-			Email:    "testemail@test.com",
-			Password: "passwordvalue125677",
-			Name:     "test user",
-		}
-
-		respReg, err := authManager.Register(ctx, reqReg)
-		require.NoError(t, err)
-		assert.NotEmpty(t, respReg.UserId)
-		assert.NotEmpty(t, respReg.AccessToken)
-		assert.NotEmpty(t, respReg.RefreshToken)
-		assert.NotEmpty(t, respReg.ExpiresIn)
 
 		reqRefresh := &pb.RefreshTokenRequest{
 			RefreshToken: "asdfdfsfdsfsdf",
@@ -304,8 +281,7 @@ func TestAuthRefreshToken(t *testing.T) {
 			Name:     "test user",
 		}
 
-		respReg, err := authManager.Register(ctx, reqReg)
-		require.NoError(t, err)
+		respReg := registerAndLogin(t, db, authManager, reqReg)
 		assert.NotEmpty(t, respReg.UserId)
 		assert.NotEmpty(t, respReg.AccessToken)
 		assert.NotEmpty(t, respReg.RefreshToken)
@@ -327,7 +303,7 @@ func TestAuthRefreshToken_FullFlow(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 2*time.Second, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 2*time.Second, 7*24*time.Hour, integrationSessions(t))
 
 	ctx := context.Background()
 
@@ -336,8 +312,7 @@ func TestAuthRefreshToken_FullFlow(t *testing.T) {
 		Password: "testpassword123",
 		Name:     "Test User",
 	}
-	respReg, err := authManager.Register(ctx, reqReg)
-	require.NoError(t, err)
+	respReg := registerAndLogin(t, db, authManager, reqReg)
 
 	oldAccessToken := respReg.AccessToken
 
@@ -357,7 +332,7 @@ func TestAuthValidateToken_FullFlow(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 2*time.Second, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 2*time.Second, 7*24*time.Hour, integrationSessions(t))
 
 	ctx := context.Background()
 
@@ -366,8 +341,7 @@ func TestAuthValidateToken_FullFlow(t *testing.T) {
 		Password: "testpassword1233112",
 		Name:     "Test User",
 	}
-	respReg, err := authManager.Register(ctx, reqReg)
-	require.NoError(t, err)
+	respReg := registerAndLogin(t, db, authManager, reqReg)
 
 	reqVal := &pb.ValidateTokenRequest{Token: respReg.AccessToken}
 	respVal, err := authManager.ValidateToken(ctx, reqVal)
@@ -418,7 +392,7 @@ func TestAuthValidateToken_WrongSecret(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
+	manager := newTestAuthManager(t, repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
 	ctx := context.Background()
 
 	_, err := repo.CreateUser(ctx, "wrongsecret@test.com", "Test", "user", []byte("hash"))
@@ -441,7 +415,7 @@ func TestAuthValidateToken_RefreshSessionNotInRedis(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	manager := auth.NewAuthManager(repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
+	manager := newTestAuthManager(t, repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
 	ctx := context.Background()
 
 	userID, err := repo.CreateUser(ctx, "notindb@test.com", "Test", "user", []byte("hash"))
@@ -465,7 +439,7 @@ func TestAuthGetMe_Success(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
 
 	ctxReq := context.Background()
 	email := "test@example.com"
@@ -478,8 +452,7 @@ func TestAuthGetMe_Success(t *testing.T) {
 		Name:     name,
 	}
 
-	registerResp, err := authManager.Register(ctxReq, registerReq)
-	require.NoError(t, err)
+	registerResp := registerAndLogin(t, db, authManager, registerReq)
 	require.NotNil(t, registerResp)
 
 	userID, err := uuid.Parse(registerResp.UserId)
@@ -504,7 +477,7 @@ func TestAuthGetMe_Errors(t *testing.T) {
 
 	repo := repository.NewPostgresStorage(db)
 	logger := slog.New(slog.DiscardHandler)
-	authManager := auth.NewAuthManager(repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
+	authManager := newTestAuthManager(t, repo, logger, "test-secret", 15*time.Minute, 7*24*time.Hour, integrationSessions(t))
 
 	ctxReq := context.Background()
 

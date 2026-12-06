@@ -9,7 +9,6 @@ import (
 	"eventix/pkg/session"
 	"eventix/proto/auth/pb"
 	"eventix/services/auth/internal/models"
-	auth "eventix/services/auth/internal/service"
 	"log/slog"
 	"testing"
 	"time"
@@ -80,7 +79,7 @@ func TestAuthManager_RefreshToken(t *testing.T) {
 				return nil
 			}
 
-			manager := auth.NewAuthManager(repo, logger, secret, time.Minute, time.Hour, sessions)
+			manager := newTestAuthManager(t, repo, logger, secret, time.Minute, time.Hour, sessions)
 			resp, err := manager.RefreshToken(t.Context(), &pb.RefreshTokenRequest{RefreshToken: tc.raw})
 			require.Equal(t, tc.code, status.Code(err))
 			if tc.code != codes.OK {
@@ -126,7 +125,7 @@ func TestAuthManager_Logout(t *testing.T) {
 				assert.Equal(t, uuid.Nil, newID)
 				return tc.storeErr
 			}}
-			manager := auth.NewAuthManager(&MockRepository{}, slog.New(slog.DiscardHandler), secret, time.Minute, time.Hour, sessions)
+			manager := newTestAuthManager(t, &MockRepository{}, slog.New(slog.DiscardHandler), secret, time.Minute, time.Hour, sessions)
 			resp, err := manager.Logout(t.Context(), &pb.LogoutRequest{RefreshToken: tc.raw})
 			require.Equal(t, tc.code, status.Code(err))
 			assert.Equal(t, tc.code == codes.OK, resp.GetSuccess())
@@ -167,7 +166,7 @@ func TestAuthManager_ValidateToken(t *testing.T) {
 				require.NoError(t, tc.storeErr)
 				return models.User{ID: id, Email: "test@example.com", Role: "user"}, tc.repoErr
 			}}
-			manager := auth.NewAuthManager(repo, slog.New(slog.DiscardHandler), secret, time.Minute, time.Hour,
+			manager := newTestAuthManager(t, repo, slog.New(slog.DiscardHandler), secret, time.Minute, time.Hour,
 				&mockSessions{activeErr: tc.storeErr, refreshErr: tc.storeErr})
 			resp, err := manager.ValidateToken(t.Context(), &pb.ValidateTokenRequest{Token: tc.raw})
 			require.Equal(t, tc.code, status.Code(err))
