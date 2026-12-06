@@ -26,14 +26,20 @@ jobs:
         id: matrix
         env:
           CI_BRANCH: ${{ github.head_ref || github.ref_name }}
+          FULL_CI: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref_name == 'main') }}
         run: |
           gateway=false
 
+          if [[ "$FULL_CI" == "true" ]]; then
+            CI_BRANCH=main
+          fi
+
           case "$CI_BRANCH" in
-            features/gateway) services='[]'; gateway=true ;;
-            features/auth)    services='["auth"]' ;;
-            features/catalog) services='["catalog"]' ;;
-            features/booking) services='["booking"]' ;;
+            features/gateway)      services='[]'; gateway=true ;;
+            features/auth)         services='["auth"]' ;;
+            features/catalog)      services='["catalog"]' ;;
+            features/booking)      services='["booking"]' ;;
+            features/notification) services='["notification"]' ;;
             *)
               services='["auth","catalog","booking","notification"]'
               gateway=true
@@ -90,6 +96,9 @@ jobs:
 
       - name: Build all packages
         run: go build ./...
+      
+      - name: Test shared packages
+        run: go test -race -count=1 ./...
 
   test-services:
     name: Test ${{ matrix.service }}

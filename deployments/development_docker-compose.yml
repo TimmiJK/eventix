@@ -1,10 +1,18 @@
 x-backend-environment: &backend-environment
   DB_HOST: postgres
   DB_PORT: "5432"
-  DB_USER: "${DB_USER:?Set DB_USER in .env}"
-  DB_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in .env}"
-  DB_NAME: "${DB_NAME:?Set DB_NAME in .env}"
-  JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+  DB_NAME: "${DB_NAME:?Set DB_NAME}"
+
+x-pg-connection: &pg-connection
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGDATABASE: "${DB_NAME:?Set DB_NAME}"
+
+x-db-role-names: &db-role-names
+  AUTH_DB_USER: "${AUTH_DB_USER:?Set AUTH_DB_USER}"
+  CATALOG_DB_USER: "${CATALOG_DB_USER:?Set CATALOG_DB_USER}"
+  BOOKING_DB_USER: "${BOOKING_DB_USER:?Set BOOKING_DB_USER}"
+  NOTIFICATION_DB_USER: "${NOTIFICATION_DB_USER:?Set NOTIFICATION_DB_USER}"
 
 services:
   postgres:
@@ -12,11 +20,9 @@ services:
     container_name: eventix-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: ${DB_NAME}
-    ports:
-      - "127.0.0.1:${DB_PORT}:5432"
+      POSTGRES_USER: "${POSTGRES_USER:?Set POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${DB_NAME:?Set DB_NAME}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,9 +30,57 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  
+  db-roles:
+    image: postgres:15-alpine
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: [*pg-connection, *db-role-names]
+      PGUSER: "${POSTGRES_USER:?Set POSTGRES_USER}"
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
+      MIGRATOR_DB_PASSWORD: "${MIGRATOR_DB_PASSWORD:?Set MIGRATOR_DB_PASSWORD}"
+      AUTH_DB_PASSWORD: "${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD}"
+      CATALOG_DB_PASSWORD: "${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD}"
+      BOOKING_DB_PASSWORD: "${BOOKING_DB_PASSWORD:?Set BOOKING_DB_PASSWORD}"
+      NOTIFICATION_DB_PASSWORD: "${NOTIFICATION_DB_PASSWORD:?Set NOTIFICATION_DB_PASSWORD}"
+    volumes:
+      - ./postgres/roles.sql:/setup/roles.sql:ro
+    entrypoint: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/setup/roles.sql"]
+
+  db-grants:
+    image: postgres:15-alpine
+    restart: "no"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: [*pg-connection, *db-role-names]
+      PGUSER: eventix_migrator
+      PGPASSWORD: "${MIGRATOR_DB_PASSWORD:?Set MIGRATOR_DB_PASSWORD}"
+    volumes:
+      - ./postgres/grants.sql:/setup/grants.sql:ro
+    entrypoint: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/setup/grants.sql"]
+  
+  migrate:
+    image: migrate/migrate:v4.20.1
+    restart: "no"
+    depends_on:
+      db-roles:
+        condition: service_completed_successfully
+    volumes:
+      - ../migrations:/migrations:ro
+    command:
+      - -path=/migrations
+      - -database
+      - "${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL in .env}"
+      - up
 
   kafka:
     image: apache/kafka:4.1.2
+    container_name: eventix-kafka
     restart: unless-stopped
     environment:
       CLUSTER_ID: "${KAFKA_CLUSTER_ID:?Set the Kafka cluster ID}"
@@ -40,7 +94,7 @@ services:
         - CMD
         - /opt/kafka/bin/kafka-topics.sh
         - --bootstrap-server
-        - kafka:29092
+        - ${KAFKA_ADDR:?Set KAFKA_ADDR}
         - --command-config
         - /run/kafka-broker/client.properties
         - --list
@@ -48,8 +102,7 @@ services:
       timeout: 5s
       retries: 12
       start_period: 30s
-    #networks:
-     # - eventix-network
+  
   kafka-init:
     image: apache/kafka:4.1.2
     restart: "no"
@@ -84,39 +137,38 @@ services:
       timeout: 3s
       retries: 10
     networks: [sessions]
-  migrate:
-    image: migrate/migrate:v4.20.1
-    restart: "no"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    volumes:
-      - ../migrations:/migrations:ro
-    command:
-      - -path=/migrations
-      - -database
-      - "${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL in .env}"
-      - up
 
   auth:
+    image: "${EVENTIX_REGISTRY:-eventix}/auth:${RELEASE_SHA:-local}"
     build:
       context: ..
       dockerfile: services/auth/Dockerfile
     restart: unless-stopped
-    networks: [default, sessions]
+    networks: [default, sessions, events]
     environment:
       <<: *backend-environment
+      DB_USER: "${AUTH_DB_USER:?Set AUTH_DB_USER}"
+      DB_PASSWORD: "${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD}"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET}"
       REDIS_URL: "${REDIS_AUTH_URL:?Set REDIS_AUTH_URL}"
-      AUTH_GRPC_PORT: "50051"
+      AUTH_GRPC_PORT: "${AUTH_GRPC_PORT:?Set AUTH_GRPC_PORT}"
       JWT_ACCESS_TOKEN_EXPIRATION: "${JWT_ACCESS_TOKEN_EXPIRATION:-15m}"
       JWT_REFRESH_TOKEN_EXPIRATION: "${JWT_REFRESH_TOKEN_EXPIRATION:-168h}"
+      KAFKA_ADDR: "${KAFKA_ADDR:?Set KAFKA_ADDR}"
+      EMAIL_OTP_HMAC_KEY: "${EMAIL_OTP_HMAC_KEY:?required}"
+      EMAIL_DELIVERY_KEY: "${EMAIL_DELIVERY_KEY:?required}"
     depends_on:
-      migrate:
+      db-grants:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./kafka/secrets/auth:/run/kafka-client:ro
 
   catalog:
+    image: "${EVENTIX_REGISTRY:-eventix}/catalog:${RELEASE_SHA:-local}"
     build:
       context: ..
       dockerfile: services/catalog/Dockerfile
@@ -124,11 +176,14 @@ services:
     networks: [default, sessions, events]
     environment:
       <<: *backend-environment
+      DB_USER: "${CATALOG_DB_USER:?Set CATALOG_DB_USER}"
+      DB_PASSWORD: "${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD}"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET}"
       REDIS_URL: "${REDIS_CATALOG_URL:?Set REDIS_CATALOG_URL}"
-      CATALOG_GRPC_PORT: "50052"
-      KAFKA_ADDR: kafka:29092
+      CATALOG_GRPC_PORT: "${CATALOG_GRPC_PORT:?Set CATALOG_GRPC_PORT}"
+      KAFKA_ADDR: "${KAFKA_ADDR:?Set KAFKA_ADDR}"
     depends_on:
-      migrate:
+      db-grants:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
@@ -138,6 +193,7 @@ services:
       - ./kafka/secrets/catalog:/run/kafka-client:ro
 
   booking:
+    image: "${EVENTIX_REGISTRY:-eventix}/booking:${RELEASE_SHA:-local}"
     build:
       context: ..
       dockerfile: services/booking/Dockerfile
@@ -145,11 +201,14 @@ services:
     networks: [default, sessions, events]
     environment:
       <<: *backend-environment
+      DB_USER: "${BOOKING_DB_USER:?Set BOOKING_DB_USER}"
+      DB_PASSWORD: "${BOOKING_DB_PASSWORD:?Set BOOKING_DB_PASSWORD}"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET}"
       REDIS_URL: "${REDIS_BOOKING_URL:?Set REDIS_BOOKING_URL}"
-      BOOKING_GRPC_PORT: "50053"
-      KAFKA_ADDR: kafka:29092
+      BOOKING_GRPC_PORT: "${BOOKING_GRPC_PORT:?Set BOOKING_GRPC_PORT}"
+      KAFKA_ADDR: "${KAFKA_ADDR:?Set KAFKA_ADDR}"
     depends_on:
-      migrate:
+      db-grants:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
@@ -158,26 +217,52 @@ services:
     volumes:
       - ./kafka/secrets/booking:/run/kafka-client:ro
 
+  notification:
+    image: "${EVENTIX_REGISTRY:-eventix}/notification:${RELEASE_SHA:-local}"
+    build:
+      context: ..
+      dockerfile: services/notification/Dockerfile
+    restart: unless-stopped
+    networks: [default, events]
+    environment:
+      <<: *backend-environment
+      DB_USER: "${NOTIFICATION_DB_USER:?Set NOTIFICATION_DB_USER}"
+      DB_PASSWORD: "${NOTIFICATION_DB_PASSWORD:?Set NOTIFICATION_DB_PASSWORD}"
+      KAFKA_ADDR: "${KAFKA_ADDR:?Set KAFKA_ADDR}"
+      EMAIL_DELIVERY_KEY: "${EMAIL_DELIVERY_KEY:?required}"
+      RESEND_API_KEY: "${RESEND_API_KEY:?required}"
+      RESEND_FROM: "${RESEND_FROM:?required}"
+    depends_on:
+      db-grants:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./kafka/secrets/notification:/run/kafka-client:ro
+  
   gateway:
+    image: "${EVENTIX_REGISTRY:-eventix}/gateway:${RELEASE_SHA:-local}"
     build:
       context: ..
       dockerfile: gateway/Dockerfile
     restart: unless-stopped
     environment:
-      APP_ENV: "${APP_ENV:-development}"
+      APP_ENV: "${APP_ENV:?Set APP_ENV to development or production}"
       JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
-      GATEWAY_PORT: "8080"
-      AUTH_SERVICE_ADDR: auth:50051
-      CATALOG_SERVICE_ADDR: catalog:50052
-      BOOKING_SERVICE_ADDR: booking:50053
+      GATEWAY_PORT: "${GATEWAY_PORT:?Set GATEWAY_PORT}"
+      AUTH_SERVICE_ADDR: "${AUTH_SERVICE_ADDR:?Set AUTH_SERVICE_ADDR}"
+      CATALOG_SERVICE_ADDR: "${CATALOG_SERVICE_ADDR:?Set CATALOG_SERVICE_ADDR}"
+      BOOKING_SERVICE_ADDR: "${BOOKING_SERVICE_ADDR:?Set BOOKING_SERVICE_ADDR}"
     ports:
-      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+      - "127.0.0.1:${GATEWAY_PORT}:8080"
     depends_on:
       auth:
         condition: service_started
       catalog:
         condition: service_started
       booking:
+        condition: service_started
+      notification:
         condition: service_started
 
 volumes:

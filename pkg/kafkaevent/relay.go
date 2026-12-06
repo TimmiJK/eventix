@@ -12,29 +12,36 @@ import (
 )
 
 const (
+	AuthEmailTopic        = "auth.email-verification.v1"
 	BookingInventoryTopic = "booking.inventory.v1"
 	CatalogEventsTopic    = "catalog.events.v1"
 )
 
 type Relay struct {
-	db     *sql.DB
-	writer *kafka.Writer
-	logger *slog.Logger
-	table  string
+	db        *sql.DB
+	writer    *kafka.Writer
+	logger    *slog.Logger
+	table     string
+	keyColumn string
 }
 
 func NewBookingRelay(db *sql.DB, broker string, logger *slog.Logger, transport *kafka.Transport) *Relay {
-	return newRelay(db, broker, "booking_outbox", BookingInventoryTopic, logger, transport)
+	return newRelay(db, broker, "booking_outbox", "event_id", BookingInventoryTopic, logger, transport)
 }
 
 func NewCatalogRelay(db *sql.DB, broker string, logger *slog.Logger, transport *kafka.Transport) *Relay {
-	return newRelay(db, broker, "catalog_outbox", CatalogEventsTopic, logger, transport)
+	return newRelay(db, broker, "catalog_outbox", "event_id", CatalogEventsTopic, logger, transport)
 }
 
-func newRelay(db *sql.DB, broker, table, topic string, logger *slog.Logger, transport *kafka.Transport) *Relay {
+func NewAuthEmailRelay(db *sql.DB, broker string, logger *slog.Logger, transport *kafka.Transport) *Relay {
+	return newRelay(db, broker, "auth_outbox", "verification_id", AuthEmailTopic, logger, transport)
+}
+
+func newRelay(db *sql.DB, broker, table, keyColumn, topic string, logger *slog.Logger, transport *kafka.Transport) *Relay {
 	return &Relay{
-		db:    db,
-		table: table,
+		db:        db,
+		table:     table,
+		keyColumn: keyColumn,
 		writer: &kafka.Writer{
 			Addr:         kafka.TCP(broker),
 			Topic:        topic,
@@ -54,20 +61,22 @@ func (r *Relay) Close() error {
 }
 
 func (r *Relay) PublishNext(ctx context.Context) (bool, error) {
-	var messageID, eventID, messageType string
+	var messageID, messageKey, messageType string
 	var payload []byte
 
 	err := r.db.QueryRowContext(ctx, fmt.Sprintf(
 		`
-		SELECT message_id::text, event_id::text, message_type, payload
+		SELECT message_id::text, %s::text, message_type, payload
 		FROM %s
 		WHERE published_at IS NULL AND next_attempt_at <= now()
 		ORDER BY next_attempt_at, created_at, message_id
 		LIMIT 1
-		`, r.table),
-	).Scan(
+		`,
+		r.keyColumn,
+		r.table,
+	)).Scan(
 		&messageID,
-		&eventID,
+		&messageKey,
 		&messageType,
 		&payload,
 	)
@@ -80,7 +89,7 @@ func (r *Relay) PublishNext(ctx context.Context) (bool, error) {
 
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = r.writer.WriteMessages(sendCtx, kafka.Message{
-		Key:   []byte(eventID),
+		Key:   []byte(messageKey),
 		Value: payload,
 		Headers: []kafka.Header{
 			{Key: "message_id", Value: []byte(messageID)},

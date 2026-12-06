@@ -19,7 +19,7 @@ profile.cov
 # vendor/
 
 # env file
-.env
+.env*
 deployments/EventixKafkaPki/
 deployments/redis/
 deployments/kafka/
