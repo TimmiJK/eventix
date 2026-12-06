@@ -85,7 +85,15 @@ func run() error {
 	}
 
 	query := middleware.AuthMiddleware(logger)(gql)
-	mux.Handle("POST /query", http.MaxBytesHandler(withRequestTimeout(8*time.Second, query), 64<<10))
+
+	if os.Getenv("APP_ENV") == "production" {
+		limits := &middleware.PublicLimits{}
+		gql.AroundFields(limits.Field)
+		query = limits.HTTP(query)
+	}
+
+	mux.Handle("POST /query",
+		http.MaxBytesHandler(withRequestTimeout(8*time.Second, query), 64<<10))
 
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

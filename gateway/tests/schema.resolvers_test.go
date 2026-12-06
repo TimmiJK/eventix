@@ -23,14 +23,24 @@ import (
 )
 
 type MockAuthClient struct {
-	MockListSessions  func(context.Context, *authPb.ListSessionsRequest, ...grpc.CallOption) (*authPb.ListSessionsResponse, error)
-	MockRevokeSession func(context.Context, *authPb.RevokeSessionRequest, ...grpc.CallOption) (*authPb.RevokeSessionResponse, error)
-	MockRegister      func(ctx context.Context, in *authPb.RegisterRequest, opts ...grpc.CallOption) (*authPb.RegisterResponse, error)
-	MockLogin         func(ctx context.Context, in *authPb.LoginRequest, opts ...grpc.CallOption) (*authPb.LoginResponse, error)
-	MockLogout        func(ctx context.Context, in *authPb.LogoutRequest, opts ...grpc.CallOption) (*authPb.LogoutResponse, error)
-	MockRefreshToken  func(ctx context.Context, in *authPb.RefreshTokenRequest, opts ...grpc.CallOption) (*authPb.RefreshTokenResponse, error)
-	MockValidateToken func(ctx context.Context, in *authPb.ValidateTokenRequest, opts ...grpc.CallOption) (*authPb.ValidateTokenResponse, error)
-	MockGetMe         func(ctx context.Context, in *authPb.GetMeRequest, opts ...grpc.CallOption) (*authPb.GetMeResponse, error)
+	MockVerifyEmail        func(context.Context, *authPb.VerifyEmailRequest, ...grpc.CallOption) (*authPb.VerifyEmailResponse, error)
+	MockResendVerification func(context.Context, *authPb.ResendVerificationRequest, ...grpc.CallOption) (*authPb.ResendVerificationResponse, error)
+	MockListSessions       func(context.Context, *authPb.ListSessionsRequest, ...grpc.CallOption) (*authPb.ListSessionsResponse, error)
+	MockRevokeSession      func(context.Context, *authPb.RevokeSessionRequest, ...grpc.CallOption) (*authPb.RevokeSessionResponse, error)
+	MockRegister           func(ctx context.Context, in *authPb.RegisterRequest, opts ...grpc.CallOption) (*authPb.RegisterResponse, error)
+	MockLogin              func(ctx context.Context, in *authPb.LoginRequest, opts ...grpc.CallOption) (*authPb.LoginResponse, error)
+	MockLogout             func(ctx context.Context, in *authPb.LogoutRequest, opts ...grpc.CallOption) (*authPb.LogoutResponse, error)
+	MockRefreshToken       func(ctx context.Context, in *authPb.RefreshTokenRequest, opts ...grpc.CallOption) (*authPb.RefreshTokenResponse, error)
+	MockValidateToken      func(ctx context.Context, in *authPb.ValidateTokenRequest, opts ...grpc.CallOption) (*authPb.ValidateTokenResponse, error)
+	MockGetMe              func(ctx context.Context, in *authPb.GetMeRequest, opts ...grpc.CallOption) (*authPb.GetMeResponse, error)
+}
+
+func (m *MockAuthClient) VerifyEmail(ctx context.Context, req *authPb.VerifyEmailRequest, opts ...grpc.CallOption) (*authPb.VerifyEmailResponse, error) {
+	return m.MockVerifyEmail(ctx, req, opts...)
+}
+
+func (m *MockAuthClient) ResendVerification(ctx context.Context, req *authPb.ResendVerificationRequest, opts ...grpc.CallOption) (*authPb.ResendVerificationResponse, error) {
+	return m.MockResendVerification(ctx, req, opts...)
 }
 
 func (m *MockAuthClient) ListSessions(ctx context.Context, req *authPb.ListSessionsRequest, opts ...grpc.CallOption) (*authPb.ListSessionsResponse, error) {
@@ -338,12 +348,7 @@ func TestAuthResolver_Success(t *testing.T) {
 			assert.Equal(t, "password123", in.Password)
 			assert.Equal(t, "Test User", in.Name)
 
-			return &authPb.RegisterResponse{
-				UserId:       "user-123",
-				AccessToken:  "access-token",
-				RefreshToken: "refresh-token",
-				ExpiresIn:    900,
-			}, nil
+			return &authPb.RegisterResponse{VerificationId: "verification-123"}, nil
 		},
 		MockLogin: func(ctx context.Context, in *authPb.LoginRequest, opts ...grpc.CallOption) (*authPb.LoginResponse, error) {
 			assert.Equal(t, "test@example.com", in.Email)
@@ -383,10 +388,7 @@ func TestAuthResolver_Success(t *testing.T) {
 		result, err := resolver.Mutation().Register(context.Background(), registerInput)
 
 		require.NoError(t, err)
-		assert.Equal(t, "user-123", result.UserID)
-		assert.Equal(t, "access-token", result.AccessToken)
-		assert.Equal(t, "refresh-token", result.RefreshToken)
-		assert.Equal(t, int64(900), result.ExpiresIn)
+		assert.Equal(t, "verification-123", result.VerificationID)
 	})
 
 	t.Run("Login", func(t *testing.T) {
@@ -416,6 +418,45 @@ func assertPublicGraphQLError(t *testing.T, err error, code, message string) {
 	require.ErrorAs(t, err, &gqlErr)
 	assert.Equal(t, message, gqlErr.Message)
 	assert.Equal(t, map[string]interface{}{"code": code}, gqlErr.Extensions)
+}
+
+func TestEmailVerificationResolvers(t *testing.T) {
+	const id = "verification-123"
+	for _, tc := range []struct {
+		name       string
+		result     bool
+		backendErr error
+	}{
+		{name: "Accepted", result: true},
+		{name: "NotAccepted"},
+		{name: "Unavailable", backendErr: status.Error(codes.Unavailable, "auth is down")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &MockAuthClient{
+				MockVerifyEmail: func(_ context.Context, req *authPb.VerifyEmailRequest, _ ...grpc.CallOption) (*authPb.VerifyEmailResponse, error) {
+					assert.Equal(t, id, req.GetVerificationId())
+					assert.Equal(t, "001234", req.GetCode())
+					return &authPb.VerifyEmailResponse{Verified: tc.result}, tc.backendErr
+				},
+				MockResendVerification: func(_ context.Context, req *authPb.ResendVerificationRequest, _ ...grpc.CallOption) (*authPb.ResendVerificationResponse, error) {
+					assert.Equal(t, id, req.GetVerificationId())
+					return &authPb.ResendVerificationResponse{Accepted: tc.result}, tc.backendErr
+				},
+			}
+			mutations := graph.NewResolver(&grpcclients.Clients{Auth: client}).Mutation()
+			verified, verifyErr := mutations.VerifyEmail(t.Context(), id, "001234")
+			resent, resendErr := mutations.ResendVerification(t.Context(), id)
+			if tc.backendErr != nil {
+				assertPublicGraphQLError(t, verifyErr, "UNAVAILABLE", "Service temporarily unavailable")
+				assertPublicGraphQLError(t, resendErr, "UNAVAILABLE", "Service temporarily unavailable")
+			} else {
+				require.NoError(t, verifyErr)
+				require.NoError(t, resendErr)
+			}
+			assert.Equal(t, tc.result, verified)
+			assert.Equal(t, tc.result, resent)
+		})
+	}
 }
 
 func TestMapGRPCToGraphQLError_HidesBackendDetails(t *testing.T) {

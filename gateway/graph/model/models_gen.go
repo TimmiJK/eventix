@@ -128,6 +128,10 @@ type RegisterInput struct {
 	Name     string `json:"name"`
 }
 
+type RegisterPayload struct {
+	VerificationID string `json:"verificationId"`
+}
+
 type Session struct {
 	SessionID       string `json:"sessionId"`
 	CreatedAtUnixMs int64  `json:"createdAtUnixMs"`

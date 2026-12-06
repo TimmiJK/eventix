@@ -79,12 +79,7 @@ func registerTest(t *testing.T, gatewayURL, email, password, name string) GraphQ
 	t.Helper()
 	registerQuery := `
 		mutation Register($input: RegisterInput!) {
-			register(input: $input) {
-				userId
-				accessToken
-				refreshToken
-				expiresIn
-			}
+			register(input: $input) { verificationId }
 		}
 	`
 
@@ -99,8 +94,48 @@ func registerTest(t *testing.T, gatewayURL, email, password, name string) GraphQ
 	return resp
 }
 
+func verificationID(t *testing.T, registered GraphQLResponse) string {
+	t.Helper()
+	require.Empty(t, registered.Errors)
+	data, ok := registered.Data.(map[string]interface{})
+	require.True(t, ok)
+	payload, ok := data["register"].(map[string]interface{})
+	require.True(t, ok)
+	id, ok := payload["verificationId"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, id)
+	return id
+}
+
+func verifyRegisteredEmail(t *testing.T, env e2eGateway, registered GraphQLResponse) {
+	t.Helper()
+	id := verificationID(t, registered)
+	code := helpers.ReadTestVerificationCode(t, env.DB, id)
+	resp := executeGraphQLWithToken(t, env.GatewayURL,
+		`mutation($id: ID!, $code: String!) { verifyEmail(verificationId: $id, code: $code) }`,
+		map[string]interface{}{"id": id, "code": code}, "")
+	require.Empty(t, resp.Errors)
+	require.Equal(t, map[string]interface{}{"verifyEmail": true}, resp.Data)
+}
+
+func registerAndLoginHTTP(t *testing.T, env e2eGateway, email, password, name string) map[string]interface{} {
+	t.Helper()
+	verifyRegisteredEmail(t, env, registerTest(t, env.GatewayURL, email, password, name))
+	resp := executeGraphQLWithToken(t, env.GatewayURL,
+		`mutation($input: LoginInput!) { login(input: $input) { userId accessToken refreshToken } }`,
+		map[string]interface{}{"input": map[string]interface{}{"email": email, "password": password}}, "")
+	require.Empty(t, resp.Errors)
+	data, ok := resp.Data.(map[string]interface{})
+	require.True(t, ok)
+	payload, ok := data["login"].(map[string]interface{})
+	require.True(t, ok)
+	require.NotEmpty(t, payload["accessToken"])
+	return payload
+}
+
 func TestE2E_RegisterLoginRefreshAndLogout_Success(t *testing.T) {
-	gatewayURL := startAuthGateway(t)
+	env := startAuthGateway(t)
+	gatewayURL := env.GatewayURL
 
 	email := "e2e-test@example.com"
 	password := "uniquepassword"
@@ -126,6 +161,11 @@ func TestE2E_RegisterLoginRefreshAndLogout_Success(t *testing.T) {
 			"password": password,
 		},
 	}
+
+	unverified := executeGraphQLWithToken(t, gatewayURL, loginQuery, loginVars, "")
+	require.Len(t, unverified.Errors, 1)
+	assert.Equal(t, "FAILED_PRECONDITION", unverified.Errors[0].Extensions["code"])
+	verifyRegisteredEmail(t, env, resp)
 
 	resp = executeGraphQLWithToken(t, gatewayURL, loginQuery, loginVars, "")
 	require.Empty(t, resp.Errors, "login failed: %+v", resp.Errors)
@@ -195,7 +235,8 @@ func TestE2E_RegisterLoginRefreshAndLogout_Success(t *testing.T) {
 }
 
 func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
-	gatewayURL := startAuthGateway(t)
+	env := startAuthGateway(t)
+	gatewayURL := env.GatewayURL
 
 	t.Run("RegisterError_EmptyEmail", func(t *testing.T) {
 		email := ""
@@ -242,23 +283,18 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 		assert.Equal(t, "BAD_REQUEST", err)
 	})
 
-	t.Run("RegisterError_NotUniqueEmail", func(t *testing.T) {
-		email := "test@test.io"
-		password := "password1234567"
-		name := "User"
+	t.Run("DuplicateRegistrationDoesNotEnqueueAnotherEmail", func(t *testing.T) {
+		const email = "test@test.io"
+		const password = "password1234567"
+		first := verificationID(t, registerTest(t, gatewayURL, email, password, "User"))
+		second := verificationID(t, registerTest(t, gatewayURL, email, password, "User"))
+		require.NotEqual(t, first, second)
 
-		resp := registerTest(t, gatewayURL, email, password, name)
-		require.Empty(t, resp.Errors)
-		require.NotNil(t, resp.Data)
-
-		resp = registerTest(t, gatewayURL, email, password, name)
-		require.NotEmpty(t, resp.Errors)
-		require.Nil(t, resp.Data)
-
-		assert.Equal(t, "Invalid request", resp.Errors[0].Message)
-		err, ok := resp.Errors[0].Extensions["code"].(string)
-		require.True(t, ok, "no 'code' field in Extensions: %v", resp.Errors[0].Extensions)
-		assert.Equal(t, "BAD_REQUEST", err)
+		var count int
+		require.NoError(t, env.DB.QueryRowContext(t.Context(), `
+			SELECT count(*) FROM auth_outbox WHERE verification_id IN ($1, $2)
+		`, first, second).Scan(&count))
+		assert.Equal(t, 1, count)
 	})
 
 	t.Run("LoginError_WrongPassword", func(t *testing.T) {
@@ -282,7 +318,7 @@ func TestE2E_RegisterAndLoginAndLogout_Error(t *testing.T) {
 
 		loginVars := map[string]interface{}{
 			"input": map[string]interface{}{
-				"email":    "test@test.io",
+				"email":    email,
 				"password": "weryhardpassword",
 			},
 		}
@@ -381,8 +417,7 @@ func catalogAdminAccessToken(t *testing.T, env e2eGateway) string {
 	email := "catalog-admin@example.com"
 	password := "testpassword123"
 	register := registerTest(t, env.GatewayURL, email, password, "Catalog Admin")
-	require.Empty(t, register.Errors)
-	require.NotNil(t, register.Data)
+	verifyRegisteredEmail(t, env, register)
 
 	result, err := env.DB.Exec(`UPDATE users SET role = $1 WHERE email = $2`, "admin", email)
 	require.NoError(t, err)
@@ -461,19 +496,18 @@ func requireHealthStatus(t *testing.T, gatewayURL, path string, want int) {
 func TestE2E_BookingFlow(t *testing.T) {
 	db, backendEnv := startE2EStorage(t)
 	identity := helpers.NewTestKafkaTLS(t)
-	broker := helpers.StartTestKafka(t, identity, kafkaevent.CatalogEventsTopic, kafkaevent.BookingInventoryTopic)
+	broker := helpers.StartTestKafka(t, identity, kafkaevent.CatalogEventsTopic, kafkaevent.BookingInventoryTopic, kafkaevent.AuthEmailTopic)
 	publishMalformedInventory(t, broker, identity.Config)
 	kafkaEnv := e2eKafkaEnv(broker, identity)
-	authAddr := startE2EAuth(t, backendEnv)
+	authAddr := startE2EAuth(t, backendEnv, kafkaEnv)
 	catalogAddr := startE2ECatalog(t, backendEnv, kafkaEnv)
 	bookingAddr, stopBooking := startE2EProcess(t, "booking", "services/booking/cmd", "BOOKING_GRPC_PORT", slices.Concat(backendEnv, kafkaEnv))
 	env := e2eGateway{DB: db, GatewayURL: startE2EGateway(t, authAddr, catalogAddr, bookingAddr)}
 	requireHealthStatus(t, env.GatewayURL, "/livez", http.StatusNoContent)
 	requireHealthStatus(t, env.GatewayURL, "/readyz", http.StatusNoContent)
 	adminToken := catalogAdminAccessToken(t, env)
-	buyer := registerTest(t, env.GatewayURL, "booking-buyer@example.com", "testpassword123", "Buyer")
-	require.Empty(t, buyer.Errors)
-	buyerToken := buyer.Data.(map[string]interface{})["register"].(map[string]interface{})["accessToken"].(string)
+	buyer := registerAndLoginHTTP(t, env, "booking-buyer@example.com", "testpassword123", "Buyer")
+	buyerToken := buyer["accessToken"].(string)
 
 	created := createTestEvent(t, env.GatewayURL, adminToken,
 		"Booking E2E", "Book your seat", "Hall", time.Now().Add(time.Hour).Format(time.RFC3339), 2, 1500)
@@ -636,7 +670,7 @@ func TestE2E_BookingFlow(t *testing.T) {
 			assert.Equal(t, "UNAUTHORIZED", resp.Errors[0].Extensions["code"], tc.query)
 		}
 
-		originalRefresh := buyer.Data.(map[string]interface{})["register"].(map[string]interface{})["refreshToken"].(string)
+		originalRefresh := buyer["refreshToken"].(string)
 		refresh := executeGraphQLWithToken(t, env.GatewayURL,
 			`mutation($input: RefreshTokenInput!) { refreshToken(input: $input) { accessToken } }`,
 			map[string]interface{}{"input": map[string]interface{}{"refreshToken": originalRefresh}}, "")
@@ -1383,26 +1417,20 @@ func TestE2E_ListEvents_Pagination(t *testing.T) {
 }
 
 func TestE2E_GetMe(t *testing.T) {
-	gatewayURL := startAuthGateway(t)
+	env := startAuthGateway(t)
+	gatewayURL := env.GatewayURL
 
 	query := `query { getMe { userId email name role createdAt } }`
 
 	t.Run("Success", func(t *testing.T) {
 		email := "getme@example.com"
 		name := "GetMe User"
-		register := registerTest(t, gatewayURL, email, "testpassword123", name)
-		require.Empty(t, register.Errors)
-		data, ok := register.Data.(map[string]interface{})
-		require.True(t, ok)
-		payload, ok := data["register"].(map[string]interface{})
-		require.True(t, ok)
-		accessToken, ok := payload["accessToken"].(string)
-		require.True(t, ok)
-		require.NotEmpty(t, accessToken)
+		payload := registerAndLoginHTTP(t, env, email, "testpassword123", name)
+		accessToken := payload["accessToken"].(string)
 
 		resp := executeGraphQLWithToken(t, gatewayURL, query, nil, accessToken)
 		require.Empty(t, resp.Errors)
-		data, ok = resp.Data.(map[string]interface{})
+		data, ok := resp.Data.(map[string]interface{})
 		require.True(t, ok)
 		profile, ok := data["getMe"].(map[string]interface{})
 		require.True(t, ok)
@@ -1425,9 +1453,7 @@ func TestE2E_GetMe(t *testing.T) {
 	})
 
 	t.Run("ListAndRevokeCurrentSession", func(t *testing.T) {
-		registered := registerTest(t, gatewayURL, "sessions@example.com", "testpassword123", "Sessions User")
-		require.Empty(t, registered.Errors)
-		payload := registered.Data.(map[string]interface{})["register"].(map[string]interface{})
+		payload := registerAndLoginHTTP(t, env, "sessions@example.com", "testpassword123", "Sessions User")
 		accessToken := payload["accessToken"].(string)
 		refreshToken := payload["refreshToken"].(string)
 
