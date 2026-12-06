@@ -573,11 +573,6 @@ func (r *queryResolver) Booking(ctx context.Context, id string) (*model.Booking,
 
 // EventSeats is the resolver for the eventSeats field.
 func (r *queryResolver) EventSeats(ctx context.Context, eventID string, afterSeatNumber *int64, pageSize *int32) (*model.EventSeatsPage, error) {
-	grpcCtx, err := authorizedGRPCContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	req := &bookingPb.ListEventSeatsRequest{EventId: eventID}
 	if afterSeatNumber != nil {
 		req.AfterSeatNumber = *afterSeatNumber
@@ -586,7 +581,7 @@ func (r *queryResolver) EventSeats(ctx context.Context, eventID string, afterSea
 		req.PageSize = *pageSize
 	}
 
-	response, err := r.Clients.Booking.ListEventSeats(grpcCtx, req)
+	response, err := r.Clients.Booking.ListEventSeats(ctx, req)
 	if err != nil {
 		return nil, handleGRPCError(err)
 	}
