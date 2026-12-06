@@ -6,5 +6,5 @@ use (
 	./services/auth
 	./services/booking
 	./services/catalog
-//./services/notification
+	./services/notification
 )

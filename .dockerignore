@@ -1,7 +1,7 @@
 .git
 .gitignore
 README.md
-.env
+.env*
 *.md
 Dockerfile
 docker-compose.yml
