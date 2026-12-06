@@ -230,7 +230,6 @@ func TestCreateBookingResolver(t *testing.T) {
 }
 
 func TestEventSeatsResolver(t *testing.T) {
-	ctx := context.WithValue(t.Context(), "accessTokenKey", "jwt-access-token")
 	after, size, next := int64(42), int32(2), int64(48)
 	for _, tc := range []struct {
 		name string
@@ -242,7 +241,7 @@ func TestEventSeatsResolver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := &MockBookingClient{MockListEventSeats: func(ctx context.Context, req *bookingPb.ListEventSeatsRequest) (*bookingPb.ListEventSeatsResponse, error) {
 				md, _ := metadata.FromOutgoingContext(ctx)
-				assert.Equal(t, []string{"Bearer jwt-access-token"}, md.Get("authorization"))
+				assert.Empty(t, md.Get("authorization"))
 				assert.Equal(t, "event-1", req.GetEventId())
 				assert.Equal(t, after, req.GetAfterSeatNumber())
 				assert.Equal(t, size, req.GetPageSize())
@@ -252,7 +251,7 @@ func TestEventSeatsResolver(t *testing.T) {
 				}, nil
 			}}
 			resolver := graph.NewResolver(&grpcclients.Clients{Booking: mock})
-			page, err := resolver.Query().EventSeats(ctx, "event-1", &after, &size)
+			page, err := resolver.Query().EventSeats(t.Context(), "event-1", &after, &size)
 			require.NoError(t, err)
 			require.Len(t, page.Seats, 1)
 			assert.Equal(t, next, page.Seats[0].SeatNumber)
@@ -328,10 +327,6 @@ func TestBookingAndPublishResolvers_RequireAccessToken(t *testing.T) {
 			return err
 		}},
 		{"booking", func(ctx context.Context) error { _, err := resolver.Query().Booking(ctx, "booking-1"); return err }},
-		{"eventSeats", func(ctx context.Context) error {
-			_, err := resolver.Query().EventSeats(ctx, "event-1", nil, nil)
-			return err
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gqlErr *gqlerror.Error

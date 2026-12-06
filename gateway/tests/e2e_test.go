@@ -573,7 +573,7 @@ func TestE2E_BookingFlow(t *testing.T) {
 	}`
 	seatPage := func(vars map[string]interface{}) map[string]interface{} {
 		t.Helper()
-		return execute(seatsQuery, vars, buyerToken)["eventSeats"].(map[string]interface{})
+		return execute(seatsQuery, vars, "")["eventSeats"].(map[string]interface{})
 	}
 	firstPage := seatPage(map[string]interface{}{"id": eventID, "size": 2})
 	require.Len(t, firstPage["seats"], 2)
