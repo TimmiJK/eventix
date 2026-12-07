@@ -1,2 +1,83 @@
-A website for purchasing tickets to certain events
-In the process of creation...
+# Eventix
+
+Eventix — веб-приложение для поиска событий и бронирования мест. Посетитель может зарегистрироваться, подтвердить email, выбрать места и управлять бронью. Организатор может создавать и публиковать события, а также добавлять места.
+
+Демо версия проекта доступна по ссылке: https://eventixmarket.site
+
+## Используемые технологии
+
+| Область | Технологии и назначение |
+|---|---|
+| Backend | Go 1.26 для Gateway и сервисов. Go Workspaces объединяет модули репозитория. |
+| API | GraphQL и gqlgen на Gateway, gRPC и Protocol Buffers для вызовов между сервисами. |
+| Фронтенд | HTML, CSS и JavaScript для интерфейса. Node.js 22+ обслуживает `/session/*` и проксирует запросы к Gateway при локальной разработке. |
+| Хранение данных | PostgreSQL для пользователей, событий и броней. Redis для сессий и ограничения частоты запросов. |
+| Обмен событиями | Apache Kafka для передачи событий между сервисами. |
+| Email | Resend для отправки кодов подтверждения регистрации. |
+| Развёртывание | Docker Compose для запуска сервисов. Nginx раздаёт фронтенд и проксирует публичные запросы по HTTPS. |
+| Тесты и CI | Go `testing`, Testify и Testcontainers. GitHub Actions запускает проверки при изменениях в репозитории. |
+| Мониторинг сервера | Prometheus собирает метрики Node Exporter, Grafana отображает их на дашбордах. |
+
+## Как работает Eventix
+
+1. **Регистрация.** Auth создаёт запрос на подтверждение email и публикует событие через Kafka. Notification отправляет код через Resend. После подтверждения посетитель может войти в аккаунт.
+2. **Публикация события.** Организатор создаёт черновик в Catalog. Booking получает событие через Kafka, создаёт нумерованные места и сообщает Catalog, что инвентарь готов. После этого организатор может опубликовать событие.
+3. **Бронирование.** Посетитель выбирает свободные места. Booking удерживает их до подтверждения. При отмене или истечении срока места освобождаются, а Kafka передаёт обновлённую доступность в Catalog.
+
+## Реализованные сервисы
+
+| Сервис | Возможности |
+|---|---|
+| Identity & User Service (`auth`) | Регистрация, подтверждение email, вход и управление сессиями. |
+| Catalog / Event Service (`catalog`) | Каталог, базовый поиск и управление событиями. |
+| Booking & Order Service (`booking`) | Создание, подтверждение, отмена и истечение брони. |
+| Seat Map & Inventory Service (в составе `booking`) | Выбор нумерованных мест, учёт их доступности и добавление мест. |
+| Notification Service (`notification`, базовая версия) | Отправка кодов подтверждения по email через Resend. |
+| API Gateway (`gateway`) | GraphQL API для фронтенда. |
+| Event Bus (Kafka) | Асинхронный обмен событиями между сервисами. |
+
+## В планах
+
+- **Payment Service** — оплата и возвраты.
+- **Ticket Service** — выпуск и проверка билетов.
+- **Полноценный Search Service** — индексирование каталога, фильтры и ранжирование результатов.
+- **Полноценный Notification Service** — уведомления о бронях, изменениях и отменах событий.
+- **Analytics Service** — отчёты по событиям, бронированиям и продажам.
+- **Partner / B2B Service** — управление организациями и доступом сотрудников.
+- **Полноценный Anti-Fraud Service** — выявление подозрительных бронирований и платежей.
+
+## Структура репозитория
+
+```text
+frontend/      веб-интерфейс и Node.js-сервер для работы с сессиями
+gateway/       GraphQL API и gRPC-клиенты
+services/      модули auth, catalog, booking и notification
+proto/         контракты Protocol Buffers и сгенерированный gRPC-код
+pkg/           общие пакеты для токенов, Kafka, PostgreSQL и тестов
+migrations/    SQL-миграции PostgreSQL
+deployments/   Docker Compose, настройки PostgreSQL и запросы для мониторинга
+go.work        конфигурация рабочего пространства Go
+```
+
+## Локальный запуск
+
+Для запуска нужны Docker Compose и Node.js 22+. Подготовь `.env`, конфигурацию TLS и ACL для Kafka и файл ACL для Redis по путям из [Compose](deployments/development_docker-compose.yml). Для отправки писем задай ключ API и адрес отправителя Resend.
+
+Из корня проекта запусти backend, затем фронтенд:
+
+```bash
+docker compose --env-file .env -f deployments/development_docker-compose.yml up -d --build
+node frontend/server.mjs
+```
+
+Фронтенд доступен по адресу [http://127.0.0.1:3000](http://127.0.0.1:3000). По умолчанию он обращается к Gateway на порту `8080`.
+
+Проверить готовность Gateway после запуска можно запросом `curl -i http://127.0.0.1:8080/readyz`. Готовый Gateway вернёт `204 No Content`.
+
+## Тесты
+
+Для запуска Go-тестов нужны Go 1.26 и работающий Docker. Интеграционные тесты используют Testcontainers для запуска PostgreSQL, Redis и Kafka. Из корня репозитория можно проверить все модули одной командой:
+
+```bash
+go test ./... ./gateway/... ./services/auth/... ./services/catalog/... ./services/booking/... ./services/notification/...
+```
