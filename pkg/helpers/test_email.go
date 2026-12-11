@@ -10,9 +10,18 @@ import (
 )
 
 const (
-	TestEmailHMACKey     = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-	TestEmailDeliveryKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+	TestEmailHMACKey       = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	TestEmailDeliveryKey   = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+	TestEmailEncryptionKey = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+	TestEmailLookupKey     = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM="
 )
+
+func TestUserEmailCodec(t *testing.T) *emailverification.UserEmailCodec {
+	t.Helper()
+	codec, err := emailverification.NewUserEmailCodec(TestEmailEncryptionKey, TestEmailLookupKey)
+	require.NoError(t, err)
+	return codec
+}
 
 func TestEmailCodec(t *testing.T) *emailverification.Codec {
 	t.Helper()

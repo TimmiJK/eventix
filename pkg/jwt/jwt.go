@@ -11,7 +11,6 @@ import (
 
 type AccessClaims struct {
 	UserID    string `json:"user_id"`
-	Email     string `json:"email"`
 	Role      string `json:"role"`
 	TokenUse  string `json:"token_use,omitempty"`
 	SessionID string `json:"sid,omitempty"`
@@ -57,7 +56,7 @@ func ValidateAccessToken(accessToken string, secret string) (*AccessClaims, erro
 	}
 
 	id, err := uuid.Parse(claims.UserID)
-	if err != nil || id == uuid.Nil || claims.TokenUse != "access" || claims.Email == "" || claims.Role == "" {
+	if err != nil || id == uuid.Nil || claims.TokenUse != "access" || claims.Role == "" {
 		return nil, jwt.ErrTokenInvalidClaims
 	}
 
@@ -78,10 +77,9 @@ func ValidateRefreshToken(refreshToken string, secret string) (*RefreshClaims, e
 	return claims, nil
 }
 
-func CreateSessionTokenPair(userID, sid, refreshID uuid.UUID, email, role, secret string, issuedAt, accessExpiresAt, refreshExpiresAt time.Time) (accessToken, refreshToken string, err error) {
+func CreateSessionTokenPair(userID, sid, refreshID uuid.UUID, role, secret string, issuedAt, accessExpiresAt, refreshExpiresAt time.Time) (accessToken, refreshToken string, err error) {
 	access := &AccessClaims{
 		UserID:    userID.String(),
-		Email:     email,
 		Role:      role,
 		TokenUse:  "access",
 		SessionID: sid.String(),

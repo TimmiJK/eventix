@@ -86,8 +86,8 @@ services:
       CLUSTER_ID: "${KAFKA_CLUSTER_ID:?Set the Kafka cluster ID}"
     volumes:
       - kafka_data:/var/lib/kafka/data
-      - ./kafka/config:/mnt/shared/config:ro
-      - ./kafka/secrets/broker:/run/kafka-broker:ro
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/config:/mnt/shared/config:ro"
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/secrets/broker:/run/kafka-broker:ro"
     networks: [events]
     healthcheck:
       test:
@@ -111,8 +111,8 @@ services:
         condition: service_healthy
     networks: [events]
     volumes:
-      - ./kafka/secrets/admin:/run/kafka-admin:ro
-      - ./kafka/init.sh:/run/kafka-init.sh:ro
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/secrets/admin:/run/kafka-admin:ro"
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/init.sh:/run/kafka-init.sh:ro"
     entrypoint: ["/bin/sh", "/run/kafka-init.sh"]
 
   redis:
@@ -130,7 +130,7 @@ services:
       REDISCLI_AUTH: "${REDIS_HEALTH_PASSWORD:?Set REDIS_HEALTH_PASSWORD}"
     volumes:
       - redis_data:/data
-      - ./redis/users.acl:/run/redis/users.acl:ro
+      - "${EVENTIX_REDIS_DIR:-./redis}/users.acl:/run/redis/users.acl:ro"
     healthcheck:
       test: ["CMD-SHELL", "redis-cli --user health --raw PING | grep -qx PONG"]
       interval: 5s
@@ -157,6 +157,8 @@ services:
       KAFKA_ADDR: "${KAFKA_ADDR:?Set KAFKA_ADDR}"
       EMAIL_OTP_HMAC_KEY: "${EMAIL_OTP_HMAC_KEY:?required}"
       EMAIL_DELIVERY_KEY: "${EMAIL_DELIVERY_KEY:?required}"
+      EMAIL_ENCRYPTION_KEY: "${EMAIL_ENCRYPTION_KEY:?required}"
+      EMAIL_LOOKUP_KEY: "${EMAIL_LOOKUP_KEY:?required}"
     depends_on:
       db-grants:
         condition: service_completed_successfully
@@ -165,7 +167,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     volumes:
-      - ./kafka/secrets/auth:/run/kafka-client:ro
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/secrets/auth:/run/kafka-client:ro"
 
   catalog:
     image: "${EVENTIX_REGISTRY:-eventix}/catalog:${RELEASE_SHA:-local}"
@@ -190,7 +192,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     volumes:
-      - ./kafka/secrets/catalog:/run/kafka-client:ro
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/secrets/catalog:/run/kafka-client:ro"
 
   booking:
     image: "${EVENTIX_REGISTRY:-eventix}/booking:${RELEASE_SHA:-local}"
@@ -215,7 +217,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     volumes:
-      - ./kafka/secrets/booking:/run/kafka-client:ro
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/secrets/booking:/run/kafka-client:ro"
 
   notification:
     image: "${EVENTIX_REGISTRY:-eventix}/notification:${RELEASE_SHA:-local}"
@@ -238,7 +240,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     volumes:
-      - ./kafka/secrets/notification:/run/kafka-client:ro
+      - "${EVENTIX_KAFKA_DIR:-./kafka}/secrets/notification:/run/kafka-client:ro"
   
   gateway:
     image: "${EVENTIX_REGISTRY:-eventix}/gateway:${RELEASE_SHA:-local}"
