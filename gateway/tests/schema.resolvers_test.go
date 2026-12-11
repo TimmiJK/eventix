@@ -23,16 +23,31 @@ import (
 )
 
 type MockAuthClient struct {
-	MockVerifyEmail        func(context.Context, *authPb.VerifyEmailRequest, ...grpc.CallOption) (*authPb.VerifyEmailResponse, error)
-	MockResendVerification func(context.Context, *authPb.ResendVerificationRequest, ...grpc.CallOption) (*authPb.ResendVerificationResponse, error)
-	MockListSessions       func(context.Context, *authPb.ListSessionsRequest, ...grpc.CallOption) (*authPb.ListSessionsResponse, error)
-	MockRevokeSession      func(context.Context, *authPb.RevokeSessionRequest, ...grpc.CallOption) (*authPb.RevokeSessionResponse, error)
-	MockRegister           func(ctx context.Context, in *authPb.RegisterRequest, opts ...grpc.CallOption) (*authPb.RegisterResponse, error)
-	MockLogin              func(ctx context.Context, in *authPb.LoginRequest, opts ...grpc.CallOption) (*authPb.LoginResponse, error)
-	MockLogout             func(ctx context.Context, in *authPb.LogoutRequest, opts ...grpc.CallOption) (*authPb.LogoutResponse, error)
-	MockRefreshToken       func(ctx context.Context, in *authPb.RefreshTokenRequest, opts ...grpc.CallOption) (*authPb.RefreshTokenResponse, error)
-	MockValidateToken      func(ctx context.Context, in *authPb.ValidateTokenRequest, opts ...grpc.CallOption) (*authPb.ValidateTokenResponse, error)
-	MockGetMe              func(ctx context.Context, in *authPb.GetMeRequest, opts ...grpc.CallOption) (*authPb.GetMeResponse, error)
+	MockSubmitOrganizerRequest func(context.Context, *authPb.SubmitOrganizerRequestRequest, ...grpc.CallOption) (*authPb.SubmitOrganizerRequestResponse, error)
+	MockListOrganizerRequests  func(context.Context, *authPb.ListOrganizerRequestsRequest, ...grpc.CallOption) (*authPb.ListOrganizerRequestsResponse, error)
+	MockReviewOrganizerRequest func(context.Context, *authPb.ReviewOrganizerRequestRequest, ...grpc.CallOption) (*authPb.ReviewOrganizerRequestResponse, error)
+	MockVerifyEmail            func(context.Context, *authPb.VerifyEmailRequest, ...grpc.CallOption) (*authPb.VerifyEmailResponse, error)
+	MockResendVerification     func(context.Context, *authPb.ResendVerificationRequest, ...grpc.CallOption) (*authPb.ResendVerificationResponse, error)
+	MockListSessions           func(context.Context, *authPb.ListSessionsRequest, ...grpc.CallOption) (*authPb.ListSessionsResponse, error)
+	MockRevokeSession          func(context.Context, *authPb.RevokeSessionRequest, ...grpc.CallOption) (*authPb.RevokeSessionResponse, error)
+	MockRegister               func(ctx context.Context, in *authPb.RegisterRequest, opts ...grpc.CallOption) (*authPb.RegisterResponse, error)
+	MockLogin                  func(ctx context.Context, in *authPb.LoginRequest, opts ...grpc.CallOption) (*authPb.LoginResponse, error)
+	MockLogout                 func(ctx context.Context, in *authPb.LogoutRequest, opts ...grpc.CallOption) (*authPb.LogoutResponse, error)
+	MockRefreshToken           func(ctx context.Context, in *authPb.RefreshTokenRequest, opts ...grpc.CallOption) (*authPb.RefreshTokenResponse, error)
+	MockValidateToken          func(ctx context.Context, in *authPb.ValidateTokenRequest, opts ...grpc.CallOption) (*authPb.ValidateTokenResponse, error)
+	MockGetMe                  func(ctx context.Context, in *authPb.GetMeRequest, opts ...grpc.CallOption) (*authPb.GetMeResponse, error)
+}
+
+func (m *MockAuthClient) SubmitOrganizerRequest(ctx context.Context, req *authPb.SubmitOrganizerRequestRequest, opts ...grpc.CallOption) (*authPb.SubmitOrganizerRequestResponse, error) {
+	return m.MockSubmitOrganizerRequest(ctx, req, opts...)
+}
+
+func (m *MockAuthClient) ListOrganizerRequests(ctx context.Context, req *authPb.ListOrganizerRequestsRequest, opts ...grpc.CallOption) (*authPb.ListOrganizerRequestsResponse, error) {
+	return m.MockListOrganizerRequests(ctx, req, opts...)
+}
+
+func (m *MockAuthClient) ReviewOrganizerRequest(ctx context.Context, req *authPb.ReviewOrganizerRequestRequest, opts ...grpc.CallOption) (*authPb.ReviewOrganizerRequestResponse, error) {
+	return m.MockReviewOrganizerRequest(ctx, req, opts...)
 }
 
 func (m *MockAuthClient) VerifyEmail(ctx context.Context, req *authPb.VerifyEmailRequest, opts ...grpc.CallOption) (*authPb.VerifyEmailResponse, error) {

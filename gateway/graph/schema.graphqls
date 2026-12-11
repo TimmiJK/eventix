@@ -156,9 +156,16 @@ type Session {
     createdAtUnixMs: Int64!
 }
 
+type OrganizerRoleRequest {
+    id: ID!
+    userId: ID!
+    reason: String!
+}
+
 type Query {
     getMe: GetMePayload!
     listSessions: [Session!]!
+    organizerRequests: [OrganizerRoleRequest!]!
 
     getEvent(id: ID!): Event!
     listEvents(input: ListEventsInput!): EventList!
@@ -176,6 +183,8 @@ type Mutation {
     revokeSession(id: ID!): Boolean!
     verifyEmail(verificationId: ID!, code: String!): Boolean!
     resendVerification(verificationId: ID!): Boolean!
+    submitOrganizerRequest(reason: String!): ID!
+    reviewOrganizerRequest(id: ID!, approve: Boolean!): Boolean!
     
     createEvent(input: CreateEventInput!): Event!
     updateEvent(id: ID!, input: UpdateEventInput!): Event!

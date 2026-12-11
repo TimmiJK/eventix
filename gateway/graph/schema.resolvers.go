@@ -123,6 +123,41 @@ func (r *mutationResolver) ResendVerification(ctx context.Context, verificationI
 	return resp.GetAccepted(), nil
 }
 
+// SubmitOrganizerRequest is the resolver for the submitOrganizerRequest field.
+func (r *mutationResolver) SubmitOrganizerRequest(ctx context.Context, reason string) (string, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := r.Clients.Auth.SubmitOrganizerRequest(
+		grpcCtx, &authPb.SubmitOrganizerRequestRequest{Reason: reason},
+	)
+	if err != nil {
+		return "", handleGRPCError(err)
+	}
+	return resp.GetRequestId(), nil
+}
+
+// ReviewOrganizerRequest is the resolver for the reviewOrganizerRequest field.
+func (r *mutationResolver) ReviewOrganizerRequest(ctx context.Context, id string, approve bool) (bool, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	resp, err := r.Clients.Auth.ReviewOrganizerRequest(
+		grpcCtx, &authPb.ReviewOrganizerRequestRequest{
+			RequestId: id,
+			Approve:   approve,
+		},
+	)
+	if err != nil {
+		return false, handleGRPCError(err)
+	}
+	return resp.GetSuccess(), nil
+}
+
 // CreateEvent is the resolver for the createEvent field.
 func (r *mutationResolver) CreateEvent(ctx context.Context, input model.CreateEventInput) (*model.Event, error) {
 	grpcCtx, err := authorizedGRPCContext(ctx)
@@ -440,6 +475,32 @@ func (r *queryResolver) ListSessions(ctx context.Context) ([]*model.Session, err
 	}
 
 	return sessions, nil
+}
+
+// OrganizerRequests is the resolver for the organizerRequests field.
+func (r *queryResolver) OrganizerRequests(ctx context.Context) ([]*model.OrganizerRoleRequest, error) {
+	grpcCtx, err := authorizedGRPCContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := r.Clients.Auth.ListOrganizerRequests(
+		grpcCtx, &authPb.ListOrganizerRequestsRequest{},
+	)
+	if err != nil {
+		return nil, handleGRPCError(err)
+	}
+
+	requests := make([]*model.OrganizerRoleRequest, 0, len(resp.GetRequests()))
+	for _, request := range resp.GetRequests() {
+		requests = append(requests, &model.OrganizerRoleRequest{
+			ID:     request.GetId(),
+			UserID: request.GetUserId(),
+			Reason: request.GetReason(),
+		})
+	}
+
+	return requests, nil
 }
 
 // GetEvent is the resolver for the getEvent field.
