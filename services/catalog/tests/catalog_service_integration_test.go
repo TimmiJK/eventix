@@ -26,7 +26,12 @@ import (
 func catalogActor(t *testing.T, db *sql.DB, role string) (context.Context, uuid.UUID) {
 	t.Helper()
 	id := uuid.New()
-	_, err := db.Exec("INSERT INTO users (id, email, name, role, password_hash) VALUES ($1, $2, 'Catalog test', $3, $4)", id, id.String()+"@example.test", role, []byte("unused"))
+	email := id.String() + "@example.test"
+	codec := helpers.TestUserEmailCodec(t)
+	_, err := db.ExecContext(t.Context(), `
+		INSERT INTO users (id, email_ciphertext, email_lookup, name, role, password_hash)
+		VALUES ($1, $2, $3, 'Catalog test', $4, $5)
+	`, id, codec.Seal(id, email), codec.Lookup(email), role, []byte("unused"))
 	require.NoError(t, err)
 	return catalogctx.WithUserIDAndRole(context.Background(), id, role), id
 }

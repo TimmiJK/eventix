@@ -51,12 +51,13 @@ func bookingActor(t *testing.T, db *sql.DB, role string) (uuid.UUID, context.Con
 	t.Helper()
 	id := uuid.New()
 	email := id.String() + "@example.test"
+	codec := helpers.TestUserEmailCodec(t)
 	_, err := db.ExecContext(t.Context(), `
-		INSERT INTO users (id, email, password_hash, name, role)
-		VALUES ($1, $2, $3, 'Booking test', $4)
-	`, id, email, []byte("unused"), role)
+		INSERT INTO users (id, email_ciphertext, email_lookup, password_hash, name, role)
+		VALUES ($1, $2, $3, $4, 'Booking test', $5)
+	`, id, codec.Seal(id, email), codec.Lookup(email), []byte("unused"), role)
 	require.NoError(t, err)
-	token := helpers.IssueTestTokens(t, id, email, role, bookingTestSecret, time.Minute, time.Hour).Access
+	token := helpers.IssueTestTokens(t, id, role, bookingTestSecret, time.Minute, time.Hour).Access
 	return id, metadata.AppendToOutgoingContext(t.Context(), "authorization", "Bearer "+token)
 }
 

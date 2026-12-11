@@ -136,14 +136,22 @@ func run() error {
 		return fmt.Errorf("load EMAIL_DELIVERY_KEY: %w", err)
 	}
 
-	repo := storage.NewPostgresStorage(db)
+	userEmails, err := emailverification.NewUserEmailCodec(
+		os.Getenv("EMAIL_ENCRYPTION_KEY"),
+		os.Getenv("EMAIL_LOOKUP_KEY"),
+	)
+	if err != nil {
+		return fmt.Errorf("configure user email storage: %w", err)
+	}
+
+	repo := storage.NewPostgresStorage(db, userEmails)
 	authManager := service.NewAuthManager(repo, logger, jwtSecret, accessExp, refreshExp, sessions, otpKey, emailCodec)
 
 	grpcServer := grpc.NewServer(
 		grpc.ChainUnaryInterceptor(
 			intercaptor.AuthInterceptor(jwtSecret, sessions),
 			intercaptor.PasswordWorkLimit(4),
-			intercaptor.AuthRateLimit(redisClient),
+			intercaptor.AuthRateLimit(redisClient, userEmails.RateLimitDigest),
 		),
 	)
 	pb.RegisterAuthServiceServer(grpcServer, authManager)

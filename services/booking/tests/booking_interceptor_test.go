@@ -24,7 +24,7 @@ import (
 func TestAuthInterceptor_MethodPolicy(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	token := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, time.Minute, time.Hour).Access
+	token := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour).Access
 	check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error { return nil }))
 
 	for _, method := range []string{
@@ -91,11 +91,11 @@ func TestAuthInterceptor_MethodPolicy(t *testing.T) {
 func TestAuthInterceptor_InvalidAccessToken(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	access := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, time.Minute, time.Hour).Access
-	expired := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, -time.Minute, time.Hour).Access
-	refresh := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, time.Minute, time.Minute).Refresh
-	wrongSecret := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", "other-secret", time.Minute, time.Hour).Access
-	nilUser := helpers.IssueTestTokens(t, uuid.Nil, "buyer@example.com", "user", secret, time.Minute, time.Hour).Access
+	access := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour).Access
+	expired := helpers.IssueTestTokens(t, userID, "user", secret, -time.Minute, time.Hour).Access
+	refresh := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Minute).Refresh
+	wrongSecret := helpers.IssueTestTokens(t, userID, "user", "other-secret", time.Minute, time.Hour).Access
+	nilUser := helpers.IssueTestTokens(t, uuid.Nil, "user", secret, time.Minute, time.Hour).Access
 
 	check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error { return nil }))
 	info := &grpc.UnaryServerInfo{FullMethod: pb.BookingService_CreateBooking_FullMethodName}
@@ -130,7 +130,7 @@ func TestAuthInterceptor_InvalidAccessToken(t *testing.T) {
 func TestAuthInterceptor_SessionUnavailableOrRevoked(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour)
+	tokens := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour)
 	for _, tc := range []struct {
 		name string
 		err  error
