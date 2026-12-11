@@ -419,7 +419,7 @@ func catalogAdminAccessToken(t *testing.T, env e2eGateway) string {
 	register := registerTest(t, env.GatewayURL, email, password, "Catalog Admin")
 	verifyRegisteredEmail(t, env, register)
 
-	result, err := env.DB.Exec(`UPDATE users SET role = $1 WHERE email = $2`, "admin", email)
+	result, err := env.DB.Exec(`UPDATE users SET role = $1 WHERE email_lookup = $2`, "admin", helpers.TestUserEmailCodec(t).Lookup(email))
 	require.NoError(t, err)
 	rows, err := result.RowsAffected()
 	require.NoError(t, err)
@@ -1020,7 +1020,7 @@ func TestE2E_CreateAndUpdateAndDeleteEvent_Error(t *testing.T) {
 	})
 
 	t.Run("RoleDowngradeRejectsExistingAdminToken", func(t *testing.T) {
-		result, err := env.DB.ExecContext(t.Context(), "UPDATE users SET role = 'user' WHERE email = $1", "catalog-admin@example.com")
+		result, err := env.DB.ExecContext(t.Context(), "UPDATE users SET role = 'user' WHERE email_lookup = $1", helpers.TestUserEmailCodec(t).Lookup("catalog-admin@example.com"))
 		require.NoError(t, err)
 		rows, err := result.RowsAffected()
 		require.NoError(t, err)

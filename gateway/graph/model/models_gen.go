@@ -109,6 +109,12 @@ type LoginInput struct {
 type Mutation struct {
 }
 
+type OrganizerRoleRequest struct {
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	Reason string `json:"reason"`
+}
+
 type Query struct {
 }
 

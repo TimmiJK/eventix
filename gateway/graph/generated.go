@@ -102,32 +102,41 @@ type ComplexityRoot struct {
 	}
 
 	Mutation struct {
-		AddEventSeats      func(childComplexity int, input model.AddEventSeatsInput) int
-		CancelBooking      func(childComplexity int, id string) int
-		CancelEvent        func(childComplexity int, id string, expectedVersion int64) int
-		ConfirmBooking     func(childComplexity int, id string) int
-		CreateBooking      func(childComplexity int, input model.CreateBookingInput) int
-		CreateEvent        func(childComplexity int, input model.CreateEventInput) int
-		DeleteEvent        func(childComplexity int, id string, expectedVersion int64) int
-		Login              func(childComplexity int, input model.LoginInput) int
-		Logout             func(childComplexity int, refreshToken string) int
-		PublishEvent       func(childComplexity int, id string, expectedVersion int64) int
-		RefreshToken       func(childComplexity int, input model.RefreshTokenInput) int
-		Register           func(childComplexity int, input model.RegisterInput) int
-		ResendVerification func(childComplexity int, verificationID string) int
-		RevokeSession      func(childComplexity int, id string) int
-		UpdateEvent        func(childComplexity int, id string, input model.UpdateEventInput) int
-		VerifyEmail        func(childComplexity int, verificationID string, code string) int
+		AddEventSeats          func(childComplexity int, input model.AddEventSeatsInput) int
+		CancelBooking          func(childComplexity int, id string) int
+		CancelEvent            func(childComplexity int, id string, expectedVersion int64) int
+		ConfirmBooking         func(childComplexity int, id string) int
+		CreateBooking          func(childComplexity int, input model.CreateBookingInput) int
+		CreateEvent            func(childComplexity int, input model.CreateEventInput) int
+		DeleteEvent            func(childComplexity int, id string, expectedVersion int64) int
+		Login                  func(childComplexity int, input model.LoginInput) int
+		Logout                 func(childComplexity int, refreshToken string) int
+		PublishEvent           func(childComplexity int, id string, expectedVersion int64) int
+		RefreshToken           func(childComplexity int, input model.RefreshTokenInput) int
+		Register               func(childComplexity int, input model.RegisterInput) int
+		ResendVerification     func(childComplexity int, verificationID string) int
+		ReviewOrganizerRequest func(childComplexity int, id string, approve bool) int
+		RevokeSession          func(childComplexity int, id string) int
+		SubmitOrganizerRequest func(childComplexity int, reason string) int
+		UpdateEvent            func(childComplexity int, id string, input model.UpdateEventInput) int
+		VerifyEmail            func(childComplexity int, verificationID string, code string) int
+	}
+
+	OrganizerRoleRequest struct {
+		ID     func(childComplexity int) int
+		Reason func(childComplexity int) int
+		UserID func(childComplexity int) int
 	}
 
 	Query struct {
-		Booking      func(childComplexity int, id string) int
-		EventSeats   func(childComplexity int, eventID string, afterSeatNumber *int64, pageSize *int32) int
-		GetEvent     func(childComplexity int, id string) int
-		GetMe        func(childComplexity int) int
-		ListEvents   func(childComplexity int, input model.ListEventsInput) int
-		ListSessions func(childComplexity int) int
-		ManagedEvent func(childComplexity int, id string) int
+		Booking           func(childComplexity int, id string) int
+		EventSeats        func(childComplexity int, eventID string, afterSeatNumber *int64, pageSize *int32) int
+		GetEvent          func(childComplexity int, id string) int
+		GetMe             func(childComplexity int) int
+		ListEvents        func(childComplexity int, input model.ListEventsInput) int
+		ListSessions      func(childComplexity int) int
+		ManagedEvent      func(childComplexity int, id string) int
+		OrganizerRequests func(childComplexity int) int
 	}
 
 	RefreshTokenPayload struct {
@@ -158,6 +167,8 @@ type MutationResolver interface {
 	RevokeSession(ctx context.Context, id string) (bool, error)
 	VerifyEmail(ctx context.Context, verificationID string, code string) (bool, error)
 	ResendVerification(ctx context.Context, verificationID string) (bool, error)
+	SubmitOrganizerRequest(ctx context.Context, reason string) (string, error)
+	ReviewOrganizerRequest(ctx context.Context, id string, approve bool) (bool, error)
 	CreateEvent(ctx context.Context, input model.CreateEventInput) (*model.Event, error)
 	UpdateEvent(ctx context.Context, id string, input model.UpdateEventInput) (*model.Event, error)
 	DeleteEvent(ctx context.Context, id string, expectedVersion int64) (bool, error)
@@ -171,6 +182,7 @@ type MutationResolver interface {
 type QueryResolver interface {
 	GetMe(ctx context.Context) (*model.GetMePayload, error)
 	ListSessions(ctx context.Context) ([]*model.Session, error)
+	OrganizerRequests(ctx context.Context) ([]*model.OrganizerRoleRequest, error)
 	GetEvent(ctx context.Context, id string) (*model.Event, error)
 	ListEvents(ctx context.Context, input model.ListEventsInput) (*model.EventList, error)
 	ManagedEvent(ctx context.Context, id string) (*model.Event, error)
@@ -598,6 +610,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.ResendVerification(childComplexity, args["verificationId"].(string)), true
+	case "Mutation.reviewOrganizerRequest":
+		if e.ComplexityRoot.Mutation.ReviewOrganizerRequest == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_reviewOrganizerRequest_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.ReviewOrganizerRequest(childComplexity, args["id"].(string), args["approve"].(bool)), true
 	case "Mutation.revokeSession":
 		if e.ComplexityRoot.Mutation.RevokeSession == nil {
 			break
@@ -609,6 +632,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.RevokeSession(childComplexity, args["id"].(string)), true
+	case "Mutation.submitOrganizerRequest":
+		if e.ComplexityRoot.Mutation.SubmitOrganizerRequest == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_submitOrganizerRequest_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.SubmitOrganizerRequest(childComplexity, args["reason"].(string)), true
 	case "Mutation.updateEvent":
 		if e.ComplexityRoot.Mutation.UpdateEvent == nil {
 			break
@@ -631,6 +665,25 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.VerifyEmail(childComplexity, args["verificationId"].(string), args["code"].(string)), true
+
+	case "OrganizerRoleRequest.id":
+		if e.ComplexityRoot.OrganizerRoleRequest.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.OrganizerRoleRequest.ID(childComplexity), true
+	case "OrganizerRoleRequest.reason":
+		if e.ComplexityRoot.OrganizerRoleRequest.Reason == nil {
+			break
+		}
+
+		return e.ComplexityRoot.OrganizerRoleRequest.Reason(childComplexity), true
+	case "OrganizerRoleRequest.userId":
+		if e.ComplexityRoot.OrganizerRoleRequest.UserID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.OrganizerRoleRequest.UserID(childComplexity), true
 
 	case "Query.booking":
 		if e.ComplexityRoot.Query.Booking == nil {
@@ -700,6 +753,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.ManagedEvent(childComplexity, args["id"].(string)), true
+	case "Query.organizerRequests":
+		if e.ComplexityRoot.Query.OrganizerRequests == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Query.OrganizerRequests(childComplexity), true
 
 	case "RefreshTokenPayload.accessToken":
 		if e.ComplexityRoot.RefreshTokenPayload.AccessToken == nil {
@@ -974,6 +1033,18 @@ func (ec *executionContext) childFields_GetMePayload(ctx context.Context, field 
 		return ec.fieldContext_GetMePayload_createdAt(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type GetMePayload", field.Name)
+}
+
+func (ec *executionContext) childFields_OrganizerRoleRequest(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_OrganizerRoleRequest_id(ctx, field)
+	case "userId":
+		return ec.fieldContext_OrganizerRoleRequest_userId(ctx, field)
+	case "reason":
+		return ec.fieldContext_OrganizerRoleRequest_reason(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type OrganizerRoleRequest", field.Name)
 }
 
 func (ec *executionContext) childFields_RefreshTokenPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -1328,6 +1399,28 @@ func (ec *executionContext) field_Mutation_resendVerification_args(ctx context.C
 	return args, nil
 }
 
+func (ec *executionContext) field_Mutation_reviewOrganizerRequest_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
+		func(ctx context.Context, v any) (string, error) {
+			return ec.unmarshalNID2string(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["id"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "approve",
+		func(ctx context.Context, v any) (bool, error) {
+			return ec.unmarshalNBoolean2bool(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["approve"] = arg1
+	return args, nil
+}
+
 func (ec *executionContext) field_Mutation_revokeSession_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -1339,6 +1432,20 @@ func (ec *executionContext) field_Mutation_revokeSession_args(ctx context.Contex
 		return nil, err
 	}
 	args["id"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_submitOrganizerRequest_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "reason",
+		func(ctx context.Context, v any) (string, error) {
+			return ec.unmarshalNString2string(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["reason"] = arg0
 	return args, nil
 }
 
@@ -2838,6 +2945,94 @@ func (ec *executionContext) fieldContext_Mutation_resendVerification(ctx context
 	return fc, nil
 }
 
+func (ec *executionContext) _Mutation_submitOrganizerRequest(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_submitOrganizerRequest(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().SubmitOrganizerRequest(ctx, fc.Args["reason"].(string))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNID2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_submitOrganizerRequest(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type ID does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_submitOrganizerRequest_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_reviewOrganizerRequest(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_reviewOrganizerRequest(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().ReviewOrganizerRequest(ctx, fc.Args["id"].(string), fc.Args["approve"].(bool))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_reviewOrganizerRequest(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_reviewOrganizerRequest_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_createEvent(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -3234,6 +3429,75 @@ func (ec *executionContext) fieldContext_Mutation_addEventSeats(ctx context.Cont
 	return fc, nil
 }
 
+func (ec *executionContext) _OrganizerRoleRequest_id(ctx context.Context, field graphql.CollectedField, obj *model.OrganizerRoleRequest) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_OrganizerRoleRequest_id(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNID2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_OrganizerRoleRequest_id(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("OrganizerRoleRequest", field, false, false, errors.New("field of type ID does not have child fields"))
+}
+
+func (ec *executionContext) _OrganizerRoleRequest_userId(ctx context.Context, field graphql.CollectedField, obj *model.OrganizerRoleRequest) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_OrganizerRoleRequest_userId(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.UserID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNID2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_OrganizerRoleRequest_userId(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("OrganizerRoleRequest", field, false, false, errors.New("field of type ID does not have child fields"))
+}
+
+func (ec *executionContext) _OrganizerRoleRequest_reason(ctx context.Context, field graphql.CollectedField, obj *model.OrganizerRoleRequest) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_OrganizerRoleRequest_reason(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Reason, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_OrganizerRoleRequest_reason(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("OrganizerRoleRequest", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
 func (ec *executionContext) _Query_getMe(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -3293,6 +3557,38 @@ func (ec *executionContext) fieldContext_Query_listSessions(_ context.Context, f
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return ec.childFields_Session(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_organizerRequests(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Query_organizerRequests(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return ec.Resolvers.Query().OrganizerRequests(ctx)
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []*model.OrganizerRoleRequest) graphql.Marshaler {
+			return ec.marshalNOrganizerRoleRequest2ᚕᚖeventixᚋgatewayᚋgraphᚋmodelᚐOrganizerRoleRequestᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Query_organizerRequests(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_OrganizerRoleRequest(ctx, field)
 		},
 	}
 	return fc, nil
@@ -5703,6 +5999,20 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "submitOrganizerRequest":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_submitOrganizerRequest(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "reviewOrganizerRequest":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_reviewOrganizerRequest(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "createEvent":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_createEvent(ctx, field)
@@ -5787,6 +6097,54 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 	return out
 }
 
+var organizerRoleRequestImplementors = []string{"OrganizerRoleRequest"}
+
+func (ec *executionContext) _OrganizerRoleRequest(ctx context.Context, sel ast.SelectionSet, obj *model.OrganizerRoleRequest) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, organizerRoleRequestImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferredFieldSet := graphql.NewFieldSet(nil)
+	deferLabelToView := make(map[string]*graphql.FieldSetView)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("OrganizerRoleRequest")
+		case "id":
+			out.Values[i] = ec._OrganizerRoleRequest_id(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "userId":
+			out.Values[i] = ec._OrganizerRoleRequest_userId(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "reason":
+			out.Values[i] = ec._OrganizerRoleRequest_reason(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.Deferred, int32(min(len(deferLabelToView), math.MaxInt32)))
+
+	ec.ProcessDeferredGroup(graphql.DeferredGroup{
+		Defers:   deferLabelToView,
+		Path:     graphql.GetPath(ctx),
+		FieldSet: deferredFieldSet,
+		Context:  ctx,
+	})
+
+	return out
+}
+
 var queryImplementors = []string{"Query"}
 
 func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) graphql.Marshaler {
@@ -5839,6 +6197,28 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 					}
 				}()
 				res = ec._Query_listSessions(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "organizerRequests":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_organizerRequests(ctx, field)
 				if res == graphql.Null {
 					atomic.AddUint32(&fs.Invalids, 1)
 				}
@@ -6765,6 +7145,32 @@ func (ec *executionContext) unmarshalNListEventsInput2eventixᚋgatewayᚋgraph�
 func (ec *executionContext) unmarshalNLoginInput2eventixᚋgatewayᚋgraphᚋmodelᚐLoginInput(ctx context.Context, v any) (model.LoginInput, error) {
 	res, err := ec.unmarshalInputLoginInput(ctx, v)
 	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNOrganizerRoleRequest2ᚕᚖeventixᚋgatewayᚋgraphᚋmodelᚐOrganizerRoleRequestᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.OrganizerRoleRequest) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNOrganizerRoleRequest2ᚖeventixᚋgatewayᚋgraphᚋmodelᚐOrganizerRoleRequest(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNOrganizerRoleRequest2ᚖeventixᚋgatewayᚋgraphᚋmodelᚐOrganizerRoleRequest(ctx context.Context, sel ast.SelectionSet, v *model.OrganizerRoleRequest) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._OrganizerRoleRequest(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalNRefreshTokenInput2eventixᚋgatewayᚋgraphᚋmodelᚐRefreshTokenInput(ctx context.Context, v any) (model.RefreshTokenInput, error) {

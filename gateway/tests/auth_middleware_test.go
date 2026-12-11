@@ -17,7 +17,6 @@ func TestAuthMiddleware_ValidToken_Success(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret")
 
 	token := helpers.IssueTestTokens(t, uuid.New(),
-		"test@test.com",
 		"user",
 		"test-secret",
 		15*time.Minute, time.Hour).Access
@@ -78,7 +77,6 @@ func TestAuthMiddleware_InvalidSecret(t *testing.T) {
 	t.Setenv("JWT_SECRET", "new-test-secret")
 
 	token := helpers.IssueTestTokens(t, uuid.New(),
-		"test@test.com",
 		"user",
 		"test-secret",
 		15*time.Minute, time.Hour).Access
@@ -102,7 +100,6 @@ func TestAuthMiddleware_ExpiredToken(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret")
 
 	token := helpers.IssueTestTokens(t, uuid.New(),
-		"test@test.com",
 		"user",
 		"test-secret",
 		-time.Minute, time.Hour).Access

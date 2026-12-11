@@ -56,6 +56,8 @@ func startE2EAuth(t *testing.T, backendEnv, kafkaEnv []string) string {
 		"JWT_REFRESH_TOKEN_EXPIRATION=60m",
 		"EMAIL_OTP_HMAC_KEY=" + helpers.TestEmailHMACKey,
 		"EMAIL_DELIVERY_KEY=" + helpers.TestEmailDeliveryKey,
+		"EMAIL_ENCRYPTION_KEY=" + helpers.TestEmailEncryptionKey,
+		"EMAIL_LOOKUP_KEY=" + helpers.TestEmailLookupKey,
 	})
 	addr, _ := startE2EProcess(t, "auth", "services/auth/cmd", "AUTH_GRPC_PORT", env)
 	return addr
