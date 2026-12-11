@@ -16,6 +16,12 @@ docker-down:
 docker-logs:
 	sudo docker compose --env-file .env -f deployments/development_docker-compose.yml logs -f
 
+docker-build:
+	sudo docker compose --env-file .env -f deployments/development_docker-compose.yml up -d --build
+
+front-up:
+	node frontend/server.mjs
+
 proto-%:
 	protoc \
 		--proto_path=proto/$* \
@@ -24,22 +30,6 @@ proto-%:
 		--go-grpc_out=proto/$*/pb \
 		--go-grpc_opt=paths=source_relative \
 		proto/$*/$*.proto
-
-migrate-up:
-	migrate -path migrations -database "postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=disable" up
-
-migrate-down:
-	migrate -path migrations -database "postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=disable" down 1
-
-migrate-up-test:
-	migrate -path migrations -database "postgresql://${DB_USER_TEST}:${DB_PASSWORD_TEST}@${DB_HOST_TEST}:${DB_PORT_TEST}/${DB_NAME_TEST}?sslmode=disable" up
-
-migrate-down-test:
-	migrate -path migrations -database "postgresql://${DB_USER_TEST}:${DB_PASSWORD_TEST}@${DB_HOST_TEST}:${DB_PORT_TEST}/${DB_NAME_TEST}?sslmode=disable" down 1
-
-migrate-create:
-	@test -n "$(NAME)" || (echo "Ошибка: укажи NAME=название" && exit 1)
-	migrate create -ext sql -dir migrations -seq $(NAME)
 
 test-coverage-%:
 	cd services/$* && \
@@ -57,6 +47,9 @@ test-coverage-gateway:
 		./tests && \
 	go tool cover -html=./tests/cover.out -o ./tests/cover.html
 
+test-all:
+	go test -race -count=1 ./...
+
 run-%:
 	go run services/$*/cmd/main.go
 
@@ -66,3 +59,30 @@ run-gateway:
 generate-graphql:
 	cd gateway && \
 	go run github.com/99designs/gqlgen generate
+
+sync-branches:
+	@set -eu; \
+	start_branch=$$(git symbolic-ref --quiet --short HEAD) || { \
+		echo "Сначала переключись на локальную ветку"; exit 1; \
+	}; \
+	if [ -n "$$(git status --porcelain)" ]; then \
+		echo "Сохрани локальные правки в stash или коммите"; exit 1; \
+	fi; \
+	git fetch origin; \
+	git merge-base --is-ancestor main origin/main || { \
+		echo "main содержит коммиты, которых нет в origin/main"; exit 1; \
+	}; \
+	branches=$$(git for-each-ref --format='%(refname:short)' refs/heads/features/); \
+	for branch in $$branches; do \
+		if ! git merge-base --is-ancestor "$$branch" origin/main && \
+		   ! git merge-base --is-ancestor origin/main "$$branch"; then \
+			echo "$$branch разошлась с origin/main. Нужно отдельное слияние"; exit 1; \
+		fi; \
+	done; \
+	trap 'git switch --quiet "$$start_branch"' EXIT; \
+	git switch --quiet main; \
+	git merge --ff-only origin/main; \
+	for branch in $$branches; do \
+		git switch --quiet "$$branch"; \
+		git merge --ff-only main; \
+	done

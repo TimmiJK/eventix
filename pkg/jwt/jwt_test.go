@@ -13,7 +13,7 @@ func TestIssuedRefreshTokenCanBeValidated(t *testing.T) {
 	const secret = "test-secret"
 	userID, sessionID, refreshID := uuid.New(), uuid.New(), uuid.New()
 	now := time.Now()
-	_, token, err := CreateSessionTokenPair(userID, sessionID, refreshID, "user@example.test", "user", secret,
+	_, token, err := CreateSessionTokenPair(userID, sessionID, refreshID, "user", secret,
 		now, now.Add(time.Minute), now.Add(time.Hour))
 	require.NoError(t, err)
 

@@ -29,4 +29,9 @@ GRANT SELECT, INSERT, UPDATE ON email_jobs TO :"notification_role";
 GRANT INSERT ON kafka_quarantine
 TO :"catalog_role", :"booking_role", :"notification_role";
 
+GRANT SELECT, INSERT ON organizer_requests TO :"auth_role";
+GRANT UPDATE (status, reviewed_by, reviewed_at)
+    ON organizer_requests TO :"auth_role";
+GRANT UPDATE (role, updated_at) ON users TO :"auth_role";
+
 COMMIT;

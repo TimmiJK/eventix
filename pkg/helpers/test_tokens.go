@@ -15,12 +15,12 @@ type TestTokens struct {
 	SessionID, RefreshID uuid.UUID
 }
 
-func IssueTestTokens(t *testing.T, userID uuid.UUID, email, role, secret string, accessTTL, refreshTTL time.Duration) TestTokens {
+func IssueTestTokens(t *testing.T, userID uuid.UUID, role, secret string, accessTTL, refreshTTL time.Duration) TestTokens {
 	t.Helper()
 	now := time.Now().UTC()
 	sid, jti := uuid.New(), uuid.New()
 	access, refresh, err := jwtTokens.CreateSessionTokenPair(
-		userID, sid, jti, email, role, secret, now, now.Add(accessTTL), now.Add(refreshTTL),
+		userID, sid, jti, role, secret, now, now.Add(accessTTL), now.Add(refreshTTL),
 	)
 	require.NoError(t, err)
 	return TestTokens{Access: access, Refresh: refresh, SessionID: sid, RefreshID: jti}
