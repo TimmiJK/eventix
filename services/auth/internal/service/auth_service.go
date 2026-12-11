@@ -77,12 +77,12 @@ func NewAuthManager(repo repository.Repository, logger *slog.Logger, secret stri
 	}
 }
 
-func (am *AuthManager) createToken(ctx context.Context, userID uuid.UUID, email, role string) (*AuthTokens, error) {
+func (am *AuthManager) createToken(ctx context.Context, userID uuid.UUID, role string) (*AuthTokens, error) {
 	now := time.Now().UTC().Truncate(time.Second)
 	expiresAt := now.Add(am.refreshTokenExperation).Truncate(time.Second)
 	sid, refreshID := uuid.New(), uuid.New()
 
-	tokens, err := am.issuePair(userID, sid, refreshID, email, role, now, expiresAt)
+	tokens, err := am.issuePair(userID, sid, refreshID, role, now, expiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (am *AuthManager) createToken(ctx context.Context, userID uuid.UUID, email,
 	return tokens, nil
 }
 
-func (am *AuthManager) issuePair(userID, sid, refreshID uuid.UUID, email, role string, now, sessionExpiresAt time.Time) (*AuthTokens, error) {
+func (am *AuthManager) issuePair(userID, sid, refreshID uuid.UUID, role string, now, sessionExpiresAt time.Time) (*AuthTokens, error) {
 	accessExpiresAt := now.Add(am.accessTokenExperation).Truncate(time.Second)
 	if sessionExpiresAt.Before(accessExpiresAt) {
 		accessExpiresAt = sessionExpiresAt
@@ -108,7 +108,7 @@ func (am *AuthManager) issuePair(userID, sid, refreshID uuid.UUID, email, role s
 	}
 
 	access, refresh, err := jwtTokens.CreateSessionTokenPair(
-		userID, sid, refreshID, email, role, am.jwtSecret,
+		userID, sid, refreshID, role, am.jwtSecret,
 		now, accessExpiresAt, sessionExpiresAt,
 	)
 	if err != nil {
@@ -233,7 +233,7 @@ func (am *AuthManager) Login(ctx context.Context, req *pb.LoginRequest) (*pb.Log
 		return nil, status.Error(codes.FailedPrecondition, "email verification required")
 	}
 
-	tokens, err := am.createToken(ctx, usr.ID, usr.Email, usr.Role)
+	tokens, err := am.createToken(ctx, usr.ID, usr.Role)
 	if err != nil {
 		am.logger.ErrorContext(ctx, "Login failed: token creation error", "error", err)
 		return nil, err
@@ -293,7 +293,7 @@ func (am *AuthManager) RefreshToken(ctx context.Context, req *pb.RefreshTokenReq
 
 	now := time.Now().UTC().Truncate(time.Second)
 	nextID := uuid.New()
-	tokens, err := am.issuePair(current.userID, current.sid, nextID, user.Email, user.Role, now, current.expiresAt)
+	tokens, err := am.issuePair(current.userID, current.sid, nextID, user.Role, now, current.expiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -325,11 +325,20 @@ func (am *AuthManager) Logout(ctx context.Context, req *pb.LogoutRequest) (*pb.L
 
 func (am *AuthManager) ValidateToken(ctx context.Context, req *pb.ValidateTokenRequest) (*pb.ValidateTokenResponse, error) {
 	raw := req.GetToken()
-	claims, _, err := session.VerifyAccess(ctx, am.sessions, raw, am.jwtSecret)
+	claims, userID, err := session.VerifyAccess(ctx, am.sessions, raw, am.jwtSecret)
+
 	switch {
 	case err == nil:
+		user, err := am.repo.GetUserByID(ctx, userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, status.Error(codes.Unauthenticated, "invalid access token")
+		}
+		if err != nil {
+			am.logger.ErrorContext(ctx, "Failed to load session user", "error", err)
+			return nil, status.Error(codes.Internal, "failed to get user")
+		}
 		return &pb.ValidateTokenResponse{
-			IsValid: true, UserId: claims.UserID, Email: claims.Email, Role: claims.Role,
+			IsValid: true, UserId: claims.UserID, Email: user.Email, Role: claims.Role,
 		}, nil
 	case !errors.Is(err, session.ErrInvalidAccess):
 		return nil, am.sessionError(ctx, err)

@@ -47,7 +47,7 @@ func registerAndLogin(t *testing.T, db *sql.DB, manager *auth.AuthManager, req *
 
 func TestEmailVerification(t *testing.T) {
 	db := helpers.StartTestPostgres(t)
-	manager := newTestAuthManager(t, repository.NewPostgresStorage(db),
+	manager := newTestAuthManager(t, repository.NewPostgresStorage(db, helpers.TestUserEmailCodec(t)),
 		slog.New(slog.DiscardHandler), "test-secret", time.Minute, time.Hour, &mockSessions{})
 	register := func(t *testing.T, email string) string {
 		t.Helper()

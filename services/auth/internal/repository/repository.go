@@ -20,121 +20,117 @@ type Repository interface {
 	GetUserByEmail(ctx context.Context, email string) (models.User, error)
 	GetUserByID(ctx context.Context, userID uuid.UUID) (models.User, error)
 	CreatePendingUser(ctx context.Context, email, name string, hash []byte, v models.EmailVerification) error
-	PendingEmail(ctx context.Context, id uuid.UUID) (string, error)
+	PendingEmail(ctx context.Context, verificationID uuid.UUID) (string, error)
 	RotateEmailVerification(ctx context.Context, v models.EmailVerification) error
-	VerifyEmailCode(ctx context.Context, id uuid.UUID, candidateMAC []byte) (bool, error)
+	VerifyEmailCode(ctx context.Context, verificationID uuid.UUID, candidateMAC []byte) (bool, error)
+	CreateOrganizerRequest(context.Context, uuid.UUID, string) (uuid.UUID, error)
+	ListPendingOrganizerRequests(context.Context, uuid.UUID) ([]OrganizerRequest, error)
+	ReviewOrganizerRequest(context.Context, uuid.UUID, uuid.UUID, bool) error
 }
 
 type PostgresStorage struct {
-	db *sql.DB
+	db     *sql.DB
+	emails *emailverification.UserEmailCodec
 }
 
-func NewPostgresStorage(db *sql.DB) *PostgresStorage {
-	return &PostgresStorage{db: db}
+func NewPostgresStorage(db *sql.DB, emails *emailverification.UserEmailCodec) *PostgresStorage {
+	return &PostgresStorage{db: db, emails: emails}
 }
 
 var ErrEmailTaken = errors.New("email is already taken")
 
 func (ps *PostgresStorage) CreateUser(ctx context.Context, email string, name string, role string, password []byte) (uuid.UUID, error) {
-	var id uuid.UUID
+	id := uuid.New()
 
-	err := ps.db.QueryRowContext(
-		ctx,
+	_, err := ps.db.ExecContext(ctx,
 		`
-		INSERT INTO users(email, password_hash, name, role) 
-		VALUES($1, $2, $3, $4) 
-		RETURNING id
+		INSERT INTO users (
+			id, email_ciphertext, email_lookup, password_hash, name, role
+		)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		`,
-		email,
+		id,
+		ps.emails.Seal(id, email),
+		ps.emails.Lookup(email),
 		password,
 		name,
 		role,
-	).Scan(&id)
+	)
 
 	if err != nil {
 		var pqErr *pq.Error
-		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "users_email_key" {
+		if errors.As(err, &pqErr) && pqErr.Code == "23505" &&
+			pqErr.Constraint == "users_email_lookup_key" {
 			return uuid.Nil, fmt.Errorf("%w: %w", ErrEmailTaken, err)
 		}
-		return uuid.UUID{}, fmt.Errorf("db create error: %w", err)
+		return uuid.Nil, fmt.Errorf("create user: %w", err)
 	}
 
 	return id, nil
 }
 
-func (ps *PostgresStorage) GetUserByEmail(ctx context.Context, email string) (models.User, error) {
-	usr := models.User{}
+const userColumns = `
+	id, email_ciphertext, password_hash, name, role, created_at, email_verified_at
+`
 
-	err := ps.db.QueryRowContext(
-		ctx,
-		`SELECT id, email, password_hash, role, email_verified_at 
-		FROM users 
-		WHERE email = $1`,
-		email,
-	).Scan(
-		&usr.ID,
-		&usr.Email,
-		&usr.Password,
-		&usr.Role,
-		&usr.EmailVerifiedAt,
-	)
+func (ps *PostgresStorage) scanUser(row *sql.Row) (models.User, error) {
+	var user models.User
+	var encrypted []byte
 
+	if err := row.Scan(
+		&user.ID, &encrypted, &user.Password, &user.Name,
+		&user.Role, &user.CreatedAt, &user.EmailVerifiedAt,
+	); err != nil {
+		return models.User{}, fmt.Errorf("read user: %w", err)
+	}
+
+	email, err := ps.emails.Open(user.ID, encrypted)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return models.User{}, fmt.Errorf("user not found by email: %w", err)
-		}
 		return models.User{}, err
 	}
 
-	return usr, nil
+	user.Email = email
+
+	return user, nil
+}
+
+func (ps *PostgresStorage) GetUserByEmail(ctx context.Context, email string) (models.User, error) {
+	return ps.scanUser(ps.db.QueryRowContext(ctx,
+		`SELECT `+userColumns+` FROM users WHERE email_lookup = $1`,
+		ps.emails.Lookup(email),
+	))
 
 }
 
 func (ps *PostgresStorage) GetUserByID(ctx context.Context, userID uuid.UUID) (models.User, error) {
-	usr := models.User{}
-
-	err := ps.db.QueryRowContext(
-		ctx,
-		`SELECT id, email, password_hash, name, role, created_at
-		FROM users 
-		WHERE id = $1`,
-		userID,
-	).Scan(
-		&usr.ID,
-		&usr.Email,
-		&usr.Password,
-		&usr.Name,
-		&usr.Role,
-		&usr.CreatedAt,
-	)
-
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return models.User{}, fmt.Errorf("user not found by ID: %w", err)
-		}
-		return models.User{}, err
-	}
-
-	return usr, nil
+	return ps.scanUser(ps.db.QueryRowContext(ctx,
+		`SELECT `+userColumns+` FROM users WHERE id = $1`, userID,
+	))
 }
 
 func (ps *PostgresStorage) CreatePendingUser(ctx context.Context, email, name string, hash []byte, v models.EmailVerification) error {
+	userID := uuid.New()
+
 	_, err := ps.db.ExecContext(ctx,
 		`
 		WITH new_user AS (
-			INSERT INTO users (email, password_hash, name, role)
-			VALUES ($1, $2, $3, 'user')
-			ON CONFLICT (email) DO NOTHING
+			INSERT INTO users (
+				id, email_ciphertext, email_lookup, password_hash, name, role
+			)
+			VALUES ($1, $2, $3, $4, $5, 'user')
+			ON CONFLICT (email_lookup) DO NOTHING
 			RETURNING id
 		), challenge AS (
 			INSERT INTO email_verifications (id, user_id, expires_at, code_mac)
-			SELECT $4, id, $5, $6 FROM new_user
+			SELECT $6, id, $7, $8 FROM new_user
 			RETURNING id
 		)
 		INSERT INTO auth_outbox (message_id, verification_id, message_type, payload)
-		SELECT $7, id, $8, $9::jsonb FROM challenge
+		SELECT $9, id, $10, $11::jsonb FROM challenge
 		`,
-		email,
+		userID,
+		ps.emails.Seal(userID, email),
+		ps.emails.Lookup(email),
 		hash,
 		name,
 		v.ID,
@@ -144,23 +140,31 @@ func (ps *PostgresStorage) CreatePendingUser(ctx context.Context, email, name st
 		emailverification.MessageType,
 		string(v.Payload),
 	)
+	if err != nil {
+		return fmt.Errorf("create pending user: %w", err)
+	}
 
-	return err
+	return nil
 }
 
-func (ps *PostgresStorage) PendingEmail(ctx context.Context, id uuid.UUID) (string, error) {
-	var email string
+func (ps *PostgresStorage) PendingEmail(ctx context.Context, verificationID uuid.UUID) (string, error) {
+	var userID uuid.UUID
+	var encrypted []byte
+
 	err := ps.db.QueryRowContext(ctx,
 		`
-		SELECT u.email
+		SELECT u.id, u.email_ciphertext
 		FROM email_verifications v
 		JOIN users u ON u.id = v.user_id
 		WHERE v.id = $1 AND v.consumed_at IS NULL
 		`,
-		id,
-	).Scan(&email)
+		verificationID,
+	).Scan(&userID, &encrypted)
+	if err != nil {
+		return "", fmt.Errorf("read pending email: %w", err)
+	}
 
-	return email, err
+	return ps.emails.Open(userID, encrypted)
 }
 
 func (ps *PostgresStorage) RotateEmailVerification(ctx context.Context, v models.EmailVerification) error {
@@ -203,7 +207,7 @@ func (ps *PostgresStorage) RotateEmailVerification(ctx context.Context, v models
 	return err
 }
 
-func (ps *PostgresStorage) VerifyEmailCode(ctx context.Context, id uuid.UUID, candidateMAC []byte) (bool, error) {
+func (ps *PostgresStorage) VerifyEmailCode(ctx context.Context, verificationID uuid.UUID, candidateMAC []byte) (bool, error) {
 	tx, err := ps.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -223,7 +227,7 @@ func (ps *PostgresStorage) VerifyEmailCode(ctx context.Context, id uuid.UUID, ca
 		WHERE id = $1
 		FOR UPDATE
 		`,
-		id,
+		verificationID,
 	).Scan(
 		&userID,
 		&storedMAC,
@@ -247,7 +251,7 @@ func (ps *PostgresStorage) VerifyEmailCode(ctx context.Context, id uuid.UUID, ca
 			`
 			UPDATE email_verifications SET attempts = attempts + 1 WHERE id = $1
 			`,
-			id,
+			verificationID,
 		)
 		if err != nil {
 			return false, err
@@ -261,7 +265,7 @@ func (ps *PostgresStorage) VerifyEmailCode(ctx context.Context, id uuid.UUID, ca
 		UPDATE email_verifications
 		SET consumed_at = now(), code_mac = NULL
 		WHERE id = $1
-		`, id); err != nil {
+		`, verificationID); err != nil {
 
 		return false, err
 	}

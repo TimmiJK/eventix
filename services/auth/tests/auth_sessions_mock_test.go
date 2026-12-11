@@ -47,7 +47,7 @@ func (s *mockSessions) ChangeRefresh(_ context.Context, userID, sid, oldID, newI
 func TestAuthManager_RefreshToken(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour)
+	tokens := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour)
 	logger := slog.New(slog.DiscardHandler)
 	for _, tc := range []struct {
 		name     string
@@ -104,7 +104,7 @@ func TestAuthManager_RefreshToken(t *testing.T) {
 func TestAuthManager_Logout(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour)
+	tokens := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour)
 	for _, tc := range []struct {
 		name     string
 		raw      string
@@ -136,10 +136,10 @@ func TestAuthManager_Logout(t *testing.T) {
 func TestAuthManager_ValidateToken(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour)
-	wrong := helpers.IssueTestTokens(t, userID, "test@example.com", "user", "other-secret", time.Minute, time.Hour)
-	unknownUser := helpers.IssueTestTokens(t, uuid.Nil, "test@example.com", "user", secret, time.Minute, time.Hour)
-	missingClaims := helpers.IssueTestTokens(t, userID, "", "", secret, time.Minute, time.Hour)
+	tokens := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour)
+	wrong := helpers.IssueTestTokens(t, userID, "user", "other-secret", time.Minute, time.Hour)
+	unknownUser := helpers.IssueTestTokens(t, uuid.Nil, "user", secret, time.Minute, time.Hour)
+	missingClaims := helpers.IssueTestTokens(t, userID, "", secret, time.Minute, time.Hour)
 	for _, tc := range []struct {
 		name     string
 		raw      string
@@ -156,13 +156,15 @@ func TestAuthManager_ValidateToken(t *testing.T) {
 		{name: "Malformed", raw: "invalid", code: codes.Unauthenticated},
 		{name: "AccessWithoutUser", raw: unknownUser.Access, code: codes.Unauthenticated},
 		{name: "RefreshWithoutUser", raw: unknownUser.Refresh, code: codes.Unauthenticated},
-		{name: "AccessWithoutEmailAndRole", raw: missingClaims.Access, code: codes.Unauthenticated},
-		{name: "DeletedUser", raw: tokens.Refresh, repoErr: sql.ErrNoRows, code: codes.Unauthenticated},
+		{name: "AccessWithoutRole", raw: missingClaims.Access, code: codes.Unauthenticated},
+		{name: "DeletedUserAccess", raw: tokens.Access, repoErr: sql.ErrNoRows, code: codes.Unauthenticated},
+		{name: "DeletedUserRefresh", raw: tokens.Refresh, repoErr: sql.ErrNoRows, code: codes.Unauthenticated},
 		{name: "UserLookupFailure", raw: tokens.Refresh, repoErr: errors.New("database offline"), code: codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &MockRepository{MockGetUserByID: func(_ context.Context, id uuid.UUID) (models.User, error) {
-				require.Equal(t, tokens.Refresh, tc.raw)
+				require.Equal(t, userID, id)
+				require.Contains(t, []string{tokens.Access, tokens.Refresh}, tc.raw)
 				require.NoError(t, tc.storeErr)
 				return models.User{ID: id, Email: "test@example.com", Role: "user"}, tc.repoErr
 			}}

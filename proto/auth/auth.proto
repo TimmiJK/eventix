@@ -101,6 +101,35 @@ message ResendVerificationResponse {
     bool accepted = 1;
 }
 
+message SubmitOrganizerRequestRequest {
+    string reason = 1;
+}
+
+message SubmitOrganizerRequestResponse {
+    string request_id = 1;
+}
+
+message ListOrganizerRequestsRequest {}
+
+message OrganizerRoleRequest {
+    string id = 1;
+    string user_id = 2;
+    string reason = 3;
+}
+
+message ListOrganizerRequestsResponse {
+    repeated OrganizerRoleRequest requests = 1;
+}
+
+message ReviewOrganizerRequestRequest {
+    string request_id = 1;
+    bool approve = 2;
+}
+
+message ReviewOrganizerRequestResponse {
+    bool success = 1;
+}
+
 service AuthService {
     rpc Register(RegisterRequest) returns (RegisterResponse);
     rpc Login(LoginRequest) returns (LoginResponse);
@@ -112,4 +141,7 @@ service AuthService {
     rpc RevokeSession(RevokeSessionRequest) returns (RevokeSessionResponse);
     rpc VerifyEmail(VerifyEmailRequest) returns (VerifyEmailResponse);
     rpc ResendVerification(ResendVerificationRequest) returns (ResendVerificationResponse);
+    rpc SubmitOrganizerRequest(SubmitOrganizerRequestRequest) returns (SubmitOrganizerRequestResponse);
+    rpc ListOrganizerRequests(ListOrganizerRequestsRequest) returns (ListOrganizerRequestsResponse);
+    rpc ReviewOrganizerRequest(ReviewOrganizerRequestRequest) returns (ReviewOrganizerRequestResponse);
 }

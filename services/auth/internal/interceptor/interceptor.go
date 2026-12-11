@@ -2,7 +2,6 @@ package intercaptor
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"eventix/pkg/session"
 	"eventix/proto/auth/pb"
@@ -22,7 +21,9 @@ import (
 func AuthInterceptor(secret string, sessions session.ActiveReader) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		switch info.FullMethod {
-		case pb.AuthService_GetMe_FullMethodName, pb.AuthService_ListSessions_FullMethodName, pb.AuthService_RevokeSession_FullMethodName:
+		case pb.AuthService_GetMe_FullMethodName, pb.AuthService_ListSessions_FullMethodName, pb.AuthService_RevokeSession_FullMethodName,
+			pb.AuthService_SubmitOrganizerRequest_FullMethodName, pb.AuthService_ListOrganizerRequests_FullMethodName,
+			pb.AuthService_ReviewOrganizerRequest_FullMethodName:
 		case pb.AuthService_Register_FullMethodName, pb.AuthService_Login_FullMethodName, pb.AuthService_Logout_FullMethodName,
 			pb.AuthService_RefreshToken_FullMethodName, pb.AuthService_ValidateToken_FullMethodName, pb.AuthService_VerifyEmail_FullMethodName,
 			pb.AuthService_ResendVerification_FullMethodName, grpc_health_v1.Health_Check_FullMethodName:
@@ -68,7 +69,7 @@ var authRateScript = redis.NewScript(
 	`,
 )
 
-func AuthRateLimit(client redis.Scripter) grpc.UnaryServerInterceptor {
+func AuthRateLimit(client redis.Scripter, emailDigest func(string) []byte) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		var email, operation string
 		var maxAttempts int64
@@ -89,8 +90,7 @@ func AuthRateLimit(client redis.Scripter) grpc.UnaryServerInterceptor {
 			return nil, status.Error(codes.InvalidArgument, "invalid email")
 		}
 
-		digest := sha256.Sum256([]byte(email))
-		key := fmt.Sprintf("auth:rate:%s:%x", operation, digest)
+		key := fmt.Sprintf("auth:rate:%s:%x", operation, emailDigest(email))
 
 		redisCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 		defer cancel()

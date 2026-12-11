@@ -69,7 +69,7 @@ func TestAuthInterceptor_PassesVerifiedIdentityToMutation(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			token := helpers.IssueTestTokens(t, userID, "test@example.com", "admin", secret, time.Minute, time.Hour).Access
+			token := helpers.IssueTestTokens(t, userID, "admin", secret, time.Minute, time.Hour).Access
 			check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error {
 				return nil
 			}), func(_ context.Context, id uuid.UUID) (string, error) {
@@ -101,8 +101,8 @@ func TestAuthInterceptor_DeniesMutationWithoutValidAccessToken(t *testing.T) {
 	check := interceptor.AuthInterceptor(secret, nil, nil)
 	userID := uuid.New()
 
-	expired := helpers.IssueTestTokens(t, userID, "test@example.com", "admin", secret, -time.Minute, time.Hour).Access
-	refresh := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, time.Minute, time.Minute).Refresh
+	expired := helpers.IssueTestTokens(t, userID, "admin", secret, -time.Minute, time.Hour).Access
+	refresh := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Minute).Refresh
 
 	testCases := []struct {
 		name string
@@ -156,7 +156,7 @@ func TestAuthInterceptor_DeniesUnknownMethod(t *testing.T) {
 func TestAuthInterceptor_SessionUnavailableOrRevoked(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "organizer", secret, time.Minute, time.Hour)
+	tokens := helpers.IssueTestTokens(t, userID, "organizer", secret, time.Minute, time.Hour)
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -185,7 +185,7 @@ func TestAuthInterceptor_SessionUnavailableOrRevoked(t *testing.T) {
 func TestAuthInterceptor_RejectsRequestWhenRoleCannotBeLoaded(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	token := helpers.IssueTestTokens(t, userID, "test@example.com", "admin", secret, time.Minute, time.Hour).Access
+	token := helpers.IssueTestTokens(t, userID, "admin", secret, time.Minute, time.Hour).Access
 	for _, tc := range []struct {
 		name string
 		err  error

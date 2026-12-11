@@ -19,16 +19,19 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuthService_Register_FullMethodName           = "/auth.AuthService/Register"
-	AuthService_Login_FullMethodName              = "/auth.AuthService/Login"
-	AuthService_RefreshToken_FullMethodName       = "/auth.AuthService/RefreshToken"
-	AuthService_ValidateToken_FullMethodName      = "/auth.AuthService/ValidateToken"
-	AuthService_Logout_FullMethodName             = "/auth.AuthService/Logout"
-	AuthService_GetMe_FullMethodName              = "/auth.AuthService/GetMe"
-	AuthService_ListSessions_FullMethodName       = "/auth.AuthService/ListSessions"
-	AuthService_RevokeSession_FullMethodName      = "/auth.AuthService/RevokeSession"
-	AuthService_VerifyEmail_FullMethodName        = "/auth.AuthService/VerifyEmail"
-	AuthService_ResendVerification_FullMethodName = "/auth.AuthService/ResendVerification"
+	AuthService_Register_FullMethodName               = "/auth.AuthService/Register"
+	AuthService_Login_FullMethodName                  = "/auth.AuthService/Login"
+	AuthService_RefreshToken_FullMethodName           = "/auth.AuthService/RefreshToken"
+	AuthService_ValidateToken_FullMethodName          = "/auth.AuthService/ValidateToken"
+	AuthService_Logout_FullMethodName                 = "/auth.AuthService/Logout"
+	AuthService_GetMe_FullMethodName                  = "/auth.AuthService/GetMe"
+	AuthService_ListSessions_FullMethodName           = "/auth.AuthService/ListSessions"
+	AuthService_RevokeSession_FullMethodName          = "/auth.AuthService/RevokeSession"
+	AuthService_VerifyEmail_FullMethodName            = "/auth.AuthService/VerifyEmail"
+	AuthService_ResendVerification_FullMethodName     = "/auth.AuthService/ResendVerification"
+	AuthService_SubmitOrganizerRequest_FullMethodName = "/auth.AuthService/SubmitOrganizerRequest"
+	AuthService_ListOrganizerRequests_FullMethodName  = "/auth.AuthService/ListOrganizerRequests"
+	AuthService_ReviewOrganizerRequest_FullMethodName = "/auth.AuthService/ReviewOrganizerRequest"
 )
 
 // AuthServiceClient is the client API for AuthService service.
@@ -45,6 +48,9 @@ type AuthServiceClient interface {
 	RevokeSession(ctx context.Context, in *RevokeSessionRequest, opts ...grpc.CallOption) (*RevokeSessionResponse, error)
 	VerifyEmail(ctx context.Context, in *VerifyEmailRequest, opts ...grpc.CallOption) (*VerifyEmailResponse, error)
 	ResendVerification(ctx context.Context, in *ResendVerificationRequest, opts ...grpc.CallOption) (*ResendVerificationResponse, error)
+	SubmitOrganizerRequest(ctx context.Context, in *SubmitOrganizerRequestRequest, opts ...grpc.CallOption) (*SubmitOrganizerRequestResponse, error)
+	ListOrganizerRequests(ctx context.Context, in *ListOrganizerRequestsRequest, opts ...grpc.CallOption) (*ListOrganizerRequestsResponse, error)
+	ReviewOrganizerRequest(ctx context.Context, in *ReviewOrganizerRequestRequest, opts ...grpc.CallOption) (*ReviewOrganizerRequestResponse, error)
 }
 
 type authServiceClient struct {
@@ -155,6 +161,36 @@ func (c *authServiceClient) ResendVerification(ctx context.Context, in *ResendVe
 	return out, nil
 }
 
+func (c *authServiceClient) SubmitOrganizerRequest(ctx context.Context, in *SubmitOrganizerRequestRequest, opts ...grpc.CallOption) (*SubmitOrganizerRequestResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SubmitOrganizerRequestResponse)
+	err := c.cc.Invoke(ctx, AuthService_SubmitOrganizerRequest_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) ListOrganizerRequests(ctx context.Context, in *ListOrganizerRequestsRequest, opts ...grpc.CallOption) (*ListOrganizerRequestsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListOrganizerRequestsResponse)
+	err := c.cc.Invoke(ctx, AuthService_ListOrganizerRequests_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *authServiceClient) ReviewOrganizerRequest(ctx context.Context, in *ReviewOrganizerRequestRequest, opts ...grpc.CallOption) (*ReviewOrganizerRequestResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReviewOrganizerRequestResponse)
+	err := c.cc.Invoke(ctx, AuthService_ReviewOrganizerRequest_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AuthServiceServer is the server API for AuthService service.
 // All implementations must embed UnimplementedAuthServiceServer
 // for forward compatibility.
@@ -169,6 +205,9 @@ type AuthServiceServer interface {
 	RevokeSession(context.Context, *RevokeSessionRequest) (*RevokeSessionResponse, error)
 	VerifyEmail(context.Context, *VerifyEmailRequest) (*VerifyEmailResponse, error)
 	ResendVerification(context.Context, *ResendVerificationRequest) (*ResendVerificationResponse, error)
+	SubmitOrganizerRequest(context.Context, *SubmitOrganizerRequestRequest) (*SubmitOrganizerRequestResponse, error)
+	ListOrganizerRequests(context.Context, *ListOrganizerRequestsRequest) (*ListOrganizerRequestsResponse, error)
+	ReviewOrganizerRequest(context.Context, *ReviewOrganizerRequestRequest) (*ReviewOrganizerRequestResponse, error)
 	mustEmbedUnimplementedAuthServiceServer()
 }
 
@@ -208,6 +247,15 @@ func (UnimplementedAuthServiceServer) VerifyEmail(context.Context, *VerifyEmailR
 }
 func (UnimplementedAuthServiceServer) ResendVerification(context.Context, *ResendVerificationRequest) (*ResendVerificationResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResendVerification not implemented")
+}
+func (UnimplementedAuthServiceServer) SubmitOrganizerRequest(context.Context, *SubmitOrganizerRequestRequest) (*SubmitOrganizerRequestResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SubmitOrganizerRequest not implemented")
+}
+func (UnimplementedAuthServiceServer) ListOrganizerRequests(context.Context, *ListOrganizerRequestsRequest) (*ListOrganizerRequestsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListOrganizerRequests not implemented")
+}
+func (UnimplementedAuthServiceServer) ReviewOrganizerRequest(context.Context, *ReviewOrganizerRequestRequest) (*ReviewOrganizerRequestResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReviewOrganizerRequest not implemented")
 }
 func (UnimplementedAuthServiceServer) mustEmbedUnimplementedAuthServiceServer() {}
 func (UnimplementedAuthServiceServer) testEmbeddedByValue()                     {}
@@ -410,6 +458,60 @@ func _AuthService_ResendVerification_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_SubmitOrganizerRequest_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SubmitOrganizerRequestRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).SubmitOrganizerRequest(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_SubmitOrganizerRequest_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).SubmitOrganizerRequest(ctx, req.(*SubmitOrganizerRequestRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_ListOrganizerRequests_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListOrganizerRequestsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).ListOrganizerRequests(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_ListOrganizerRequests_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).ListOrganizerRequests(ctx, req.(*ListOrganizerRequestsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_ReviewOrganizerRequest_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReviewOrganizerRequestRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).ReviewOrganizerRequest(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_ReviewOrganizerRequest_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).ReviewOrganizerRequest(ctx, req.(*ReviewOrganizerRequestRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AuthService_ServiceDesc is the grpc.ServiceDesc for AuthService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -456,6 +558,18 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResendVerification",
 			Handler:    _AuthService_ResendVerification_Handler,
+		},
+		{
+			MethodName: "SubmitOrganizerRequest",
+			Handler:    _AuthService_SubmitOrganizerRequest_Handler,
+		},
+		{
+			MethodName: "ListOrganizerRequests",
+			Handler:    _AuthService_ListOrganizerRequests_Handler,
+		},
+		{
+			MethodName: "ReviewOrganizerRequest",
+			Handler:    _AuthService_ReviewOrganizerRequest_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

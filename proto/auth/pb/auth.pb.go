@@ -1065,6 +1065,330 @@ func (x *ResendVerificationResponse) GetAccepted() bool {
 	return false
 }
 
+type SubmitOrganizerRequestRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubmitOrganizerRequestRequest) Reset() {
+	*x = SubmitOrganizerRequestRequest{}
+	mi := &file_auth_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubmitOrganizerRequestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubmitOrganizerRequestRequest) ProtoMessage() {}
+
+func (x *SubmitOrganizerRequestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubmitOrganizerRequestRequest.ProtoReflect.Descriptor instead.
+func (*SubmitOrganizerRequestRequest) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *SubmitOrganizerRequestRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type SubmitOrganizerRequestResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubmitOrganizerRequestResponse) Reset() {
+	*x = SubmitOrganizerRequestResponse{}
+	mi := &file_auth_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubmitOrganizerRequestResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubmitOrganizerRequestResponse) ProtoMessage() {}
+
+func (x *SubmitOrganizerRequestResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubmitOrganizerRequestResponse.ProtoReflect.Descriptor instead.
+func (*SubmitOrganizerRequestResponse) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *SubmitOrganizerRequestResponse) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type ListOrganizerRequestsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrganizerRequestsRequest) Reset() {
+	*x = ListOrganizerRequestsRequest{}
+	mi := &file_auth_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrganizerRequestsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrganizerRequestsRequest) ProtoMessage() {}
+
+func (x *ListOrganizerRequestsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrganizerRequestsRequest.ProtoReflect.Descriptor instead.
+func (*ListOrganizerRequestsRequest) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{23}
+}
+
+type OrganizerRoleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OrganizerRoleRequest) Reset() {
+	*x = OrganizerRoleRequest{}
+	mi := &file_auth_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OrganizerRoleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OrganizerRoleRequest) ProtoMessage() {}
+
+func (x *OrganizerRoleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OrganizerRoleRequest.ProtoReflect.Descriptor instead.
+func (*OrganizerRoleRequest) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *OrganizerRoleRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *OrganizerRoleRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *OrganizerRoleRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type ListOrganizerRequestsResponse struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Requests      []*OrganizerRoleRequest `protobuf:"bytes,1,rep,name=requests,proto3" json:"requests,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrganizerRequestsResponse) Reset() {
+	*x = ListOrganizerRequestsResponse{}
+	mi := &file_auth_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrganizerRequestsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrganizerRequestsResponse) ProtoMessage() {}
+
+func (x *ListOrganizerRequestsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrganizerRequestsResponse.ProtoReflect.Descriptor instead.
+func (*ListOrganizerRequestsResponse) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *ListOrganizerRequestsResponse) GetRequests() []*OrganizerRoleRequest {
+	if x != nil {
+		return x.Requests
+	}
+	return nil
+}
+
+type ReviewOrganizerRequestRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Approve       bool                   `protobuf:"varint,2,opt,name=approve,proto3" json:"approve,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReviewOrganizerRequestRequest) Reset() {
+	*x = ReviewOrganizerRequestRequest{}
+	mi := &file_auth_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewOrganizerRequestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewOrganizerRequestRequest) ProtoMessage() {}
+
+func (x *ReviewOrganizerRequestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewOrganizerRequestRequest.ProtoReflect.Descriptor instead.
+func (*ReviewOrganizerRequestRequest) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *ReviewOrganizerRequestRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ReviewOrganizerRequestRequest) GetApprove() bool {
+	if x != nil {
+		return x.Approve
+	}
+	return false
+}
+
+type ReviewOrganizerRequestResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReviewOrganizerRequestResponse) Reset() {
+	*x = ReviewOrganizerRequestResponse{}
+	mi := &file_auth_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewOrganizerRequestResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewOrganizerRequestResponse) ProtoMessage() {}
+
+func (x *ReviewOrganizerRequestResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewOrganizerRequestResponse.ProtoReflect.Descriptor instead.
+func (*ReviewOrganizerRequestResponse) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *ReviewOrganizerRequestResponse) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
 var File_auth_proto protoreflect.FileDescriptor
 
 const file_auth_proto_rawDesc = "" +
@@ -1132,7 +1456,25 @@ const file_auth_proto_rawDesc = "" +
 	"\x19ResendVerificationRequest\x12'\n" +
 	"\x0fverification_id\x18\x01 \x01(\tR\x0everificationId\"8\n" +
 	"\x1aResendVerificationResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\bR\baccepted2\xa0\x05\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\"7\n" +
+	"\x1dSubmitOrganizerRequestRequest\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\"?\n" +
+	"\x1eSubmitOrganizerRequestResponse\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\x1e\n" +
+	"\x1cListOrganizerRequestsRequest\"W\n" +
+	"\x14OrganizerRoleRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"W\n" +
+	"\x1dListOrganizerRequestsResponse\x126\n" +
+	"\brequests\x18\x01 \x03(\v2\x1a.auth.OrganizerRoleRequestR\brequests\"X\n" +
+	"\x1dReviewOrganizerRequestRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\aapprove\x18\x02 \x01(\bR\aapprove\":\n" +
+	"\x1eReviewOrganizerRequestResponse\x12\x18\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess2\xcc\a\n" +
 	"\vAuthService\x129\n" +
 	"\bRegister\x12\x15.auth.RegisterRequest\x1a\x16.auth.RegisterResponse\x120\n" +
 	"\x05Login\x12\x12.auth.LoginRequest\x1a\x13.auth.LoginResponse\x12E\n" +
@@ -1143,7 +1485,10 @@ const file_auth_proto_rawDesc = "" +
 	"\fListSessions\x12\x19.auth.ListSessionsRequest\x1a\x1a.auth.ListSessionsResponse\x12H\n" +
 	"\rRevokeSession\x12\x1a.auth.RevokeSessionRequest\x1a\x1b.auth.RevokeSessionResponse\x12B\n" +
 	"\vVerifyEmail\x12\x18.auth.VerifyEmailRequest\x1a\x19.auth.VerifyEmailResponse\x12W\n" +
-	"\x12ResendVerification\x12\x1f.auth.ResendVerificationRequest\x1a .auth.ResendVerificationResponseB\x18Z\x16/eventix/proto/auth/pbb\x06proto3"
+	"\x12ResendVerification\x12\x1f.auth.ResendVerificationRequest\x1a .auth.ResendVerificationResponse\x12c\n" +
+	"\x16SubmitOrganizerRequest\x12#.auth.SubmitOrganizerRequestRequest\x1a$.auth.SubmitOrganizerRequestResponse\x12`\n" +
+	"\x15ListOrganizerRequests\x12\".auth.ListOrganizerRequestsRequest\x1a#.auth.ListOrganizerRequestsResponse\x12c\n" +
+	"\x16ReviewOrganizerRequest\x12#.auth.ReviewOrganizerRequestRequest\x1a$.auth.ReviewOrganizerRequestResponseB\x18Z\x16/eventix/proto/auth/pbb\x06proto3"
 
 var (
 	file_auth_proto_rawDescOnce sync.Once
@@ -1157,57 +1502,71 @@ func file_auth_proto_rawDescGZIP() []byte {
 	return file_auth_proto_rawDescData
 }
 
-var file_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_auth_proto_goTypes = []any{
-	(*RegisterRequest)(nil),            // 0: auth.RegisterRequest
-	(*RegisterResponse)(nil),           // 1: auth.RegisterResponse
-	(*LoginRequest)(nil),               // 2: auth.LoginRequest
-	(*LoginResponse)(nil),              // 3: auth.LoginResponse
-	(*RefreshTokenRequest)(nil),        // 4: auth.RefreshTokenRequest
-	(*RefreshTokenResponse)(nil),       // 5: auth.RefreshTokenResponse
-	(*LogoutRequest)(nil),              // 6: auth.LogoutRequest
-	(*LogoutResponse)(nil),             // 7: auth.LogoutResponse
-	(*ValidateTokenRequest)(nil),       // 8: auth.ValidateTokenRequest
-	(*ValidateTokenResponse)(nil),      // 9: auth.ValidateTokenResponse
-	(*GetMeRequest)(nil),               // 10: auth.GetMeRequest
-	(*GetMeResponse)(nil),              // 11: auth.GetMeResponse
-	(*Session)(nil),                    // 12: auth.Session
-	(*ListSessionsRequest)(nil),        // 13: auth.ListSessionsRequest
-	(*ListSessionsResponse)(nil),       // 14: auth.ListSessionsResponse
-	(*RevokeSessionRequest)(nil),       // 15: auth.RevokeSessionRequest
-	(*RevokeSessionResponse)(nil),      // 16: auth.RevokeSessionResponse
-	(*VerifyEmailRequest)(nil),         // 17: auth.VerifyEmailRequest
-	(*VerifyEmailResponse)(nil),        // 18: auth.VerifyEmailResponse
-	(*ResendVerificationRequest)(nil),  // 19: auth.ResendVerificationRequest
-	(*ResendVerificationResponse)(nil), // 20: auth.ResendVerificationResponse
+	(*RegisterRequest)(nil),                // 0: auth.RegisterRequest
+	(*RegisterResponse)(nil),               // 1: auth.RegisterResponse
+	(*LoginRequest)(nil),                   // 2: auth.LoginRequest
+	(*LoginResponse)(nil),                  // 3: auth.LoginResponse
+	(*RefreshTokenRequest)(nil),            // 4: auth.RefreshTokenRequest
+	(*RefreshTokenResponse)(nil),           // 5: auth.RefreshTokenResponse
+	(*LogoutRequest)(nil),                  // 6: auth.LogoutRequest
+	(*LogoutResponse)(nil),                 // 7: auth.LogoutResponse
+	(*ValidateTokenRequest)(nil),           // 8: auth.ValidateTokenRequest
+	(*ValidateTokenResponse)(nil),          // 9: auth.ValidateTokenResponse
+	(*GetMeRequest)(nil),                   // 10: auth.GetMeRequest
+	(*GetMeResponse)(nil),                  // 11: auth.GetMeResponse
+	(*Session)(nil),                        // 12: auth.Session
+	(*ListSessionsRequest)(nil),            // 13: auth.ListSessionsRequest
+	(*ListSessionsResponse)(nil),           // 14: auth.ListSessionsResponse
+	(*RevokeSessionRequest)(nil),           // 15: auth.RevokeSessionRequest
+	(*RevokeSessionResponse)(nil),          // 16: auth.RevokeSessionResponse
+	(*VerifyEmailRequest)(nil),             // 17: auth.VerifyEmailRequest
+	(*VerifyEmailResponse)(nil),            // 18: auth.VerifyEmailResponse
+	(*ResendVerificationRequest)(nil),      // 19: auth.ResendVerificationRequest
+	(*ResendVerificationResponse)(nil),     // 20: auth.ResendVerificationResponse
+	(*SubmitOrganizerRequestRequest)(nil),  // 21: auth.SubmitOrganizerRequestRequest
+	(*SubmitOrganizerRequestResponse)(nil), // 22: auth.SubmitOrganizerRequestResponse
+	(*ListOrganizerRequestsRequest)(nil),   // 23: auth.ListOrganizerRequestsRequest
+	(*OrganizerRoleRequest)(nil),           // 24: auth.OrganizerRoleRequest
+	(*ListOrganizerRequestsResponse)(nil),  // 25: auth.ListOrganizerRequestsResponse
+	(*ReviewOrganizerRequestRequest)(nil),  // 26: auth.ReviewOrganizerRequestRequest
+	(*ReviewOrganizerRequestResponse)(nil), // 27: auth.ReviewOrganizerRequestResponse
 }
 var file_auth_proto_depIdxs = []int32{
 	12, // 0: auth.ListSessionsResponse.sessions:type_name -> auth.Session
-	0,  // 1: auth.AuthService.Register:input_type -> auth.RegisterRequest
-	2,  // 2: auth.AuthService.Login:input_type -> auth.LoginRequest
-	4,  // 3: auth.AuthService.RefreshToken:input_type -> auth.RefreshTokenRequest
-	8,  // 4: auth.AuthService.ValidateToken:input_type -> auth.ValidateTokenRequest
-	6,  // 5: auth.AuthService.Logout:input_type -> auth.LogoutRequest
-	10, // 6: auth.AuthService.GetMe:input_type -> auth.GetMeRequest
-	13, // 7: auth.AuthService.ListSessions:input_type -> auth.ListSessionsRequest
-	15, // 8: auth.AuthService.RevokeSession:input_type -> auth.RevokeSessionRequest
-	17, // 9: auth.AuthService.VerifyEmail:input_type -> auth.VerifyEmailRequest
-	19, // 10: auth.AuthService.ResendVerification:input_type -> auth.ResendVerificationRequest
-	1,  // 11: auth.AuthService.Register:output_type -> auth.RegisterResponse
-	3,  // 12: auth.AuthService.Login:output_type -> auth.LoginResponse
-	5,  // 13: auth.AuthService.RefreshToken:output_type -> auth.RefreshTokenResponse
-	9,  // 14: auth.AuthService.ValidateToken:output_type -> auth.ValidateTokenResponse
-	7,  // 15: auth.AuthService.Logout:output_type -> auth.LogoutResponse
-	11, // 16: auth.AuthService.GetMe:output_type -> auth.GetMeResponse
-	14, // 17: auth.AuthService.ListSessions:output_type -> auth.ListSessionsResponse
-	16, // 18: auth.AuthService.RevokeSession:output_type -> auth.RevokeSessionResponse
-	18, // 19: auth.AuthService.VerifyEmail:output_type -> auth.VerifyEmailResponse
-	20, // 20: auth.AuthService.ResendVerification:output_type -> auth.ResendVerificationResponse
-	11, // [11:21] is the sub-list for method output_type
-	1,  // [1:11] is the sub-list for method input_type
-	1,  // [1:1] is the sub-list for extension type_name
-	1,  // [1:1] is the sub-list for extension extendee
-	0,  // [0:1] is the sub-list for field type_name
+	24, // 1: auth.ListOrganizerRequestsResponse.requests:type_name -> auth.OrganizerRoleRequest
+	0,  // 2: auth.AuthService.Register:input_type -> auth.RegisterRequest
+	2,  // 3: auth.AuthService.Login:input_type -> auth.LoginRequest
+	4,  // 4: auth.AuthService.RefreshToken:input_type -> auth.RefreshTokenRequest
+	8,  // 5: auth.AuthService.ValidateToken:input_type -> auth.ValidateTokenRequest
+	6,  // 6: auth.AuthService.Logout:input_type -> auth.LogoutRequest
+	10, // 7: auth.AuthService.GetMe:input_type -> auth.GetMeRequest
+	13, // 8: auth.AuthService.ListSessions:input_type -> auth.ListSessionsRequest
+	15, // 9: auth.AuthService.RevokeSession:input_type -> auth.RevokeSessionRequest
+	17, // 10: auth.AuthService.VerifyEmail:input_type -> auth.VerifyEmailRequest
+	19, // 11: auth.AuthService.ResendVerification:input_type -> auth.ResendVerificationRequest
+	21, // 12: auth.AuthService.SubmitOrganizerRequest:input_type -> auth.SubmitOrganizerRequestRequest
+	23, // 13: auth.AuthService.ListOrganizerRequests:input_type -> auth.ListOrganizerRequestsRequest
+	26, // 14: auth.AuthService.ReviewOrganizerRequest:input_type -> auth.ReviewOrganizerRequestRequest
+	1,  // 15: auth.AuthService.Register:output_type -> auth.RegisterResponse
+	3,  // 16: auth.AuthService.Login:output_type -> auth.LoginResponse
+	5,  // 17: auth.AuthService.RefreshToken:output_type -> auth.RefreshTokenResponse
+	9,  // 18: auth.AuthService.ValidateToken:output_type -> auth.ValidateTokenResponse
+	7,  // 19: auth.AuthService.Logout:output_type -> auth.LogoutResponse
+	11, // 20: auth.AuthService.GetMe:output_type -> auth.GetMeResponse
+	14, // 21: auth.AuthService.ListSessions:output_type -> auth.ListSessionsResponse
+	16, // 22: auth.AuthService.RevokeSession:output_type -> auth.RevokeSessionResponse
+	18, // 23: auth.AuthService.VerifyEmail:output_type -> auth.VerifyEmailResponse
+	20, // 24: auth.AuthService.ResendVerification:output_type -> auth.ResendVerificationResponse
+	22, // 25: auth.AuthService.SubmitOrganizerRequest:output_type -> auth.SubmitOrganizerRequestResponse
+	25, // 26: auth.AuthService.ListOrganizerRequests:output_type -> auth.ListOrganizerRequestsResponse
+	27, // 27: auth.AuthService.ReviewOrganizerRequest:output_type -> auth.ReviewOrganizerRequestResponse
+	15, // [15:28] is the sub-list for method output_type
+	2,  // [2:15] is the sub-list for method input_type
+	2,  // [2:2] is the sub-list for extension type_name
+	2,  // [2:2] is the sub-list for extension extendee
+	0,  // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_auth_proto_init() }
@@ -1221,7 +1580,7 @@ func file_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_auth_proto_rawDesc), len(file_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   21,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

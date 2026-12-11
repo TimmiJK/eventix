@@ -84,6 +84,7 @@ func (r rateLimitRedis) EvalSha(ctx context.Context, _ string, keys []string, ar
 }
 
 func TestAuthRateLimit(t *testing.T) {
+	emailDigest := helpers.TestUserEmailCodec(t).RateLimitDigest
 	t.Run("Limits the same email per operation", func(t *testing.T) {
 		attempts := make(map[string]int64)
 		check := interceptor.AuthRateLimit(rateLimitRedis{eval: func(ctx context.Context, keys []string, args ...any) *redis.Cmd {
@@ -94,7 +95,7 @@ func TestAuthRateLimit(t *testing.T) {
 			assert.Equal(t, []any{int64(60_000)}, args)
 			attempts[keys[0]]++
 			return redis.NewCmdResult(attempts[keys[0]], nil)
-		}})
+		}}, emailDigest)
 		calls := 0
 		handler := func(context.Context, any) (any, error) {
 			calls++
@@ -120,7 +121,7 @@ func TestAuthRateLimit(t *testing.T) {
 	t.Run("Rejects login when Redis is unavailable", func(t *testing.T) {
 		check := interceptor.AuthRateLimit(rateLimitRedis{eval: func(context.Context, []string, ...any) *redis.Cmd {
 			return redis.NewCmdResult(nil, errors.New("redis unavailable"))
-		}})
+		}}, emailDigest)
 		resp, err := check(t.Context(), &pb.LoginRequest{Email: "user@example.com"},
 			&grpc.UnaryServerInfo{FullMethod: pb.AuthService_Login_FullMethodName},
 			func(context.Context, any) (any, error) {
@@ -132,7 +133,7 @@ func TestAuthRateLimit(t *testing.T) {
 	})
 
 	t.Run("Other methods bypass the limiter", func(t *testing.T) {
-		check := interceptor.AuthRateLimit(nil)
+		check := interceptor.AuthRateLimit(nil, emailDigest)
 		resp, err := check(t.Context(), &pb.GetMeRequest{},
 			&grpc.UnaryServerInfo{FullMethod: pb.AuthService_GetMe_FullMethodName},
 			func(context.Context, any) (any, error) { return "ok", nil })
@@ -144,10 +145,10 @@ func TestAuthRateLimit(t *testing.T) {
 func TestAuthInterceptor_GetMe(t *testing.T) {
 	secret := "test-secret"
 	userID := uuid.New()
-	access := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour).Access
-	expired := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, -time.Minute, time.Hour).Access
-	refresh := helpers.IssueTestTokens(t, userID, "buyer@example.com", "user", secret, time.Minute, time.Minute).Refresh
-	wrongSecret := helpers.IssueTestTokens(t, userID, "test@example.com", "user", "other-secret", time.Minute, time.Hour).Access
+	access := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour).Access
+	expired := helpers.IssueTestTokens(t, userID, "user", secret, -time.Minute, time.Hour).Access
+	refresh := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Minute).Refresh
+	wrongSecret := helpers.IssueTestTokens(t, userID, "user", "other-secret", time.Minute, time.Hour).Access
 
 	check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error { return nil }))
 	info := &grpc.UnaryServerInfo{FullMethod: pb.AuthService_GetMe_FullMethodName}
@@ -232,10 +233,56 @@ func TestAuthInterceptor_MethodPolicy(t *testing.T) {
 	})
 }
 
+func TestAuthInterceptor_OrganizerRequestsRequireActiveSession(t *testing.T) {
+	const secret = "test-secret"
+	userID := uuid.New()
+	tokens := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour)
+
+	for _, method := range []string{
+		pb.AuthService_SubmitOrganizerRequest_FullMethodName,
+		pb.AuthService_ListOrganizerRequests_FullMethodName,
+		pb.AuthService_ReviewOrganizerRequest_FullMethodName,
+	} {
+		t.Run(method, func(t *testing.T) {
+			info := &grpc.UnaryServerInfo{FullMethod: method}
+			check := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(_ context.Context, id, sessionID uuid.UUID) error {
+				assert.Equal(t, userID, id)
+				assert.Equal(t, tokens.SessionID, sessionID)
+				return nil
+			}))
+
+			_, err := check(t.Context(), nil, info, func(context.Context, any) (any, error) {
+				t.Fatal("handler called without an access token")
+				return nil, nil
+			})
+			require.Equal(t, codes.Unauthenticated, status.Code(err))
+
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+tokens.Access))
+			result, err := check(ctx, nil, info, func(ctx context.Context, _ any) (any, error) {
+				id, ok := authctx.UserID(ctx)
+				require.True(t, ok)
+				assert.Equal(t, userID, id)
+				return "ok", nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "ok", result)
+
+			checkRevoked := interceptor.AuthInterceptor(secret, helpers.ActiveSessionFunc(func(context.Context, uuid.UUID, uuid.UUID) error {
+				return session.ErrInactive
+			}))
+			_, err = checkRevoked(ctx, nil, info, func(context.Context, any) (any, error) {
+				t.Fatal("handler called with a revoked session")
+				return nil, nil
+			})
+			assert.Equal(t, codes.Unauthenticated, status.Code(err))
+		})
+	}
+}
+
 func TestAuthInterceptor_SessionUnavailableOrRevoked(t *testing.T) {
 	const secret = "test-secret"
 	userID := uuid.New()
-	tokens := helpers.IssueTestTokens(t, userID, "test@example.com", "user", secret, time.Minute, time.Hour)
+	tokens := helpers.IssueTestTokens(t, userID, "user", secret, time.Minute, time.Hour)
 	for _, tc := range []struct {
 		name string
 		err  error
