@@ -1,7 +1,7 @@
 import { api, currentSession, endSession, listenForSessionEnd, login, logout, restoreSession } from './api.js';
 import {
   action, authView, bookingView, card, categories, categoryOf, demos, e, empty, errorBox, eventView, field, footer,
-  form, formatDate, header, home, icon, loading, page, price, slide, statusLabel,
+  form, formatDate, header, home, icon, loading, organizerApplication, organizerQueue, page, price, slide, statusLabel,
 } from './views.js';
 
 const main = document.querySelector('main');
@@ -11,8 +11,8 @@ const dialog = document.querySelector('#confirmation');
 const pageSize = 12;
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const authPages = new Set(['login', 'register', 'verify']);
-const privatePages = new Set(['bookings', 'booking', 'account', 'organizer', 'manage']);
-const titles = { home: 'Афиша событий', bookings: 'Мои брони', booking: 'Бронирование', account: 'Аккаунт', organizer: 'Кабинет организатора', manage: 'Управление событием', event: 'О событии', login: 'Вход', register: 'Регистрация', verify: 'Подтверждение почты' };
+const privatePages = new Set(['bookings', 'booking', 'account', 'organizer-requests', 'organizer', 'manage']);
+const titles = { home: 'Афиша событий', bookings: 'Мои брони', booking: 'Бронирование', account: 'Аккаунт', 'organizer-requests': 'Заявки организаторов', organizer: 'Кабинет организатора', manage: 'Управление событием', event: 'О событии', login: 'Вход', register: 'Регистрация', verify: 'Подтверждение почты' };
 
 let route;
 let view;
@@ -134,6 +134,7 @@ async function render() {
     else if (name === 'bookings') showBookings();
     else if (name === 'booking' && uuid.test(id)) await showBooking(id, signal);
     else if (name === 'account') await showAccount(signal);
+    else if (name === 'organizer-requests') await showOrganizerRequests(view);
     else if (name === 'organizer' && roleCanManage()) showOrganizer();
     else if (name === 'manage' && roleCanManage() && uuid.test(id)) await showManaged(id, signal);
     else main.innerHTML = page('Страница недоступна', '', empty('Здесь ничего нет', 'Выберите событие из афиши.'));
@@ -281,11 +282,42 @@ async function showAccount(signal) {
   siteHeader.innerHTML = header('account', user);
   main.innerHTML = page('Аккаунт', '', `<div class="detail-grid">
     <section class="panel panel-content"><h2>${e(user.name)}</h2><dl class="facts"><dt>Email</dt><dd>${e(user.email)}</dd><dt>Роль</dt><dd>${e(user.role)}</dd></dl>
-    <div class="button-row">${roleCanManage() ? '<a class="button primary" href="#/organizer">Кабинет организатора</a>' : ''}${action('logout', 'Выйти', 'outline')}</div>
+    <div class="button-row">
+      ${roleCanManage() ? '<a class="button primary" href="#/organizer">Кабинет организатора</a>' : ''}
+      ${user.role === 'user' ? '<a class="button primary" href="#/organizer-requests">Стать организатором</a>' : ''}
+      ${user.role === 'admin' ? '<a class="button outline" href="#/organizer-requests">Заявки организаторов</a>' : ''}
+      ${action('logout', 'Выйти', 'outline')}
+    </div>
     <div class="form-status" role="status"></div></section>
     <section class="panel panel-content"><h2>Активные сессии</h2>
     <div class="form-status" role="status"></div>
     ${sessions.length ? `<ul class="record-list">${sessions.map(item => `<li class="session-record"><span><strong>${e(formatDate(item.createdAtUnixMs))}</strong><small class="breakable">${e(item.sessionId)}</small></span><button type="button" class="button outline" data-action="revoke" data-value="${e(item.sessionId)}">Завершить</button></li>`).join('')}</ul>` : '<p>Активных сессий нет.</p>'}</section></div>`);
+}
+
+async function showOrganizerRequests(active) {
+  const { signal } = active;
+  const person = await api('getMe', {}, { auth: true, signal });
+  if (signal.aborted) return;
+  user = person;
+  siteHeader.innerHTML = header('organizer-requests', user);
+
+  if (user.role === 'user') {
+    const title = 'Стать организатором';
+    document.title = `${title} — Eventix`;
+    main.innerHTML = page(title, 'Администратор рассмотрит заявку. После одобрения кабинет организатора появится в аккаунте.', organizerApplication(), '#/account', 'К аккаунту');
+  } else if (user.role === 'admin') {
+    const requests = await api('organizerRequests', {}, { auth: true, signal });
+    if (signal.aborted) return;
+    active.organizerRequests = requests;
+    main.innerHTML = page('Заявки организаторов', '', `<section class="panel panel-content narrow" aria-labelledby="queue-title">
+      <h2 id="queue-title" tabindex="-1">На рассмотрении</h2>
+      <div class="button-row">${action('retry', 'Обновить список', 'outline')}</div>
+      <div class="form-status organizer-status" role="status"></div>
+      <div id="organizer-queue">${organizerQueue(requests)}</div>
+    </section>`, '#/account', 'К аккаунту');
+  } else {
+    main.innerHTML = page('Доступ организатора', '', empty('Роль уже выдана', 'Вы можете управлять событиями в кабинете организатора.', '<a class="button primary" href="#/organizer">Открыть кабинет</a>'), '#/account', 'К аккаунту');
+  }
 }
 
 function toLocalDate(value) {
@@ -335,7 +367,7 @@ function lookup(value, type) {
   go(slide(type, value.trim()));
 }
 
-async function submit(name, values, active) {
+async function submit(name, values, active, target) {
   const { email, password } = values;
   const { signal } = active;
   if (name === 'register') {
@@ -361,6 +393,17 @@ async function submit(name, values, active) {
     nextAfterLogin = '';
     verified = false;
     go(destination);
+  } else if (name === 'organizer-application') {
+    try {
+      const id = await api('submitOrganizerRequest', { reason: values.reason.trim() }, { auth: true, signal });
+      if (!signal.aborted) {
+        target.closest('form').reset();
+        target.textContent = `Заявка отправлена. Номер заявки: ${id}`;
+      }
+    } catch (error) {
+      if (error.code !== 'FAILED_PRECONDITION') throw error;
+      throw new Error('Сейчас подать заявку нельзя. Проверьте свою роль в аккаунте или дождитесь рассмотрения ранее отправленной заявки.');
+    }
   } else if (name === 'lookup-booking' || name === 'lookup-event') {
     lookup(values.id, name === 'lookup-booking' ? 'booking' : 'manage');
   } else if (name === 'create-event' || name === 'update-event') {
@@ -429,7 +472,23 @@ main.addEventListener('submit', event => {
     go(paramsURL({ q: values.query.trim(), demo: route.query.get('demo'), scroll: 1 }));
     return;
   }
-  run(element, active => submit(name, values, active));
+  if (name === 'organizer-application') {
+    const reason = element.elements.reason;
+    const length = Array.from(reason.value.trim()).length;
+    if (length < 1 || length > 500) {
+      reason.setAttribute('aria-invalid', 'true');
+      reason.setCustomValidity('Введите причину заявки длиной от 1 до 500 символов.');
+      reason.reportValidity();
+      return;
+    }
+  }
+  run(element, (active, target) => submit(name, values, active, target));
+});
+
+main.addEventListener('input', ({ target }) => {
+  if (target.id !== 'organizer-reason') return;
+  target.setCustomValidity('');
+  target.removeAttribute('aria-invalid');
 });
 
 const eventActions = {
@@ -438,7 +497,7 @@ const eventActions = {
   'delete-event': ['deleteEvent', 'Удалить черновик?', 'Черновик будет удалён.', 'Удалить'],
 };
 
-async function clickAction(name, value, active) {
+async function clickAction(name, value, active, target) {
   const { signal } = active;
   if (name === 'resend') {
     await api('resendVerification', { id: verification.id }, { signal });
@@ -469,6 +528,24 @@ async function clickAction(name, value, active) {
     if (!await confirm('Завершить сессию?', 'На этом устройстве потребуется снова войти.', 'Завершить')) return;
     await api('revokeSession', { id: value }, { auth: true, signal });
     if (!signal.aborted) render();
+  } else if (name === 'approve-organizer' || name === 'reject-organizer') {
+    const approve = name === 'approve-organizer';
+    const label = approve ? 'Одобрить заявку' : 'Отклонить заявку';
+    const copy = approve ? 'Пользователь получит доступ к управлению событиями.' : 'Пользователь сможет подать новую заявку.';
+    if (!await confirm(label + '?', copy, label) || signal.aborted) return;
+    let message = approve ? 'Заявка одобрена.' : 'Заявка отклонена.';
+    try {
+      const success = await api('reviewOrganizerRequest', { id: value, approve }, { auth: true, signal });
+      if (!success) throw new Error('Не удалось сохранить решение. Попробуйте ещё раз.');
+    } catch (error) {
+      if (!['CONFLICT', 'NOT_FOUND'].includes(error.code)) throw error;
+      message = 'Заявка больше не доступна для рассмотрения.';
+    }
+    if (signal.aborted) return;
+    active.organizerRequests = active.organizerRequests.filter(request => request.id !== value);
+    document.querySelector('#organizer-queue').innerHTML = organizerQueue(active.organizerRequests);
+    document.querySelector('#queue-title').focus();
+    target.textContent = message;
   } else if (name in eventActions) {
     const [operation, title, copy, label] = eventActions[name];
     if (!await confirm(title, copy, label)) return;
@@ -503,7 +580,7 @@ main.addEventListener('click', event => {
       return;
     }
     drawSeats(seat);
-  } else run(button, current => clickAction(name, value, current));
+  } else run(button, (current, target) => clickAction(name, value, current, target));
 });
 
 document.querySelector('.skip').addEventListener('click', event => {

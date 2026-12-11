@@ -166,6 +166,9 @@ main:focus { outline: 0; }
 .form-status { font-size: .9rem; color: var(--success); }
 .form-status:not(:empty) { padding: .5rem 0; }
 .form-status:empty { display: none; }
+.organizer-status:empty { display: block; }
+.organizer-queue { list-style: none; margin: 0; padding: 0; }
+.organizer-queue > li { border-top: 1px solid var(--line); padding-block: 1rem; }
 .form-status.invalid { color: var(--accent-dark); }
 .muted { color: var(--muted); font-size: .9rem; }
 .notice, .empty { border: 1px solid var(--line); border-radius: 12px; padding: 1rem; background: var(--soft-surface); }

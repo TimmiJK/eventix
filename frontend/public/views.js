@@ -172,6 +172,33 @@ export function form(name, body, submit) {
   return `<form class="stack" data-form="${name}" method="post" action="/query">${body}<div class="form-status" role="status"></div><button class="button primary" type="submit">${submit}</button></form>`;
 }
 
+export function organizerApplication() {
+  return `<section class="panel panel-content narrow" aria-labelledby="application-title">
+    <h2 id="application-title">Расскажите о своих мероприятиях</h2>
+    <form class="stack" data-form="organizer-application" method="post" action="/query" aria-labelledby="application-title">
+      <div class="field">
+        <label for="organizer-reason">Причина заявки <span aria-hidden="true">*</span></label>
+        <textarea id="organizer-reason" name="reason" rows="5" required aria-describedby="organizer-reason-help organizer-application-status"></textarea>
+        <p id="organizer-reason-help" class="muted">До 500 символов.</p>
+      </div>
+      <div id="organizer-application-status" class="form-status organizer-status breakable" role="status"></div>
+      <button class="button primary" type="submit">Отправить заявку</button>
+    </form>
+  </section>`;
+}
+
+export function organizerQueue(requests) {
+  if (!requests.length) return '<p>Заявок на рассмотрении нет.</p>';
+  return `<ul class="organizer-queue">${requests.map(request => `<li class="stack">
+    <p class="description">${e(request.reason)}</p>
+    <p class="muted breakable">Пользователь: ${e(request.userId)}<br>Заявка: ${e(request.id)}</p>
+    <div class="button-row" role="group" aria-label="Решение по заявке ${e(request.id)}">
+      <button type="button" class="button primary" data-action="approve-organizer" data-value="${e(request.id)}">Одобрить</button>
+      <button type="button" class="button outline" data-action="reject-organizer" data-value="${e(request.id)}">Отклонить</button>
+    </div>
+  </li>`).join('')}</ul>`;
+}
+
 export function authView(mode, email = '', verified = false) {
   const isRegister = mode === 'register';
   const isVerify = mode === 'verify';
